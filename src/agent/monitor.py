@@ -1,0 +1,189 @@
+"""React only to a new tail of incoming messages in an approved private chat."""
+
+import hashlib
+import json
+import time
+from collections import Counter
+
+from wechat_reader.store import _match_single
+from wechat_reader.utils.chat_utils import _is_group_chat_name
+
+from src.action.chat_title import title_reference
+from src.models.base import PerceptionResult, SenderType
+
+from .engine import Agent, Decision, Event
+
+
+def usable(frame, contacts):
+    if not frame or frame.is_group or frame.is_service_account_list or frame.is_empty_chat_view:
+        return False
+    name = frame.chat_name
+    if (
+        name not in contacts
+        or _is_group_chat_name(name)
+        or name in {"服务号", "公众号", "订阅号", "微信团队"}
+        or any(fragment in name for fragment in ("...", "…", "⋯"))
+    ):
+        return False
+    if sum(row.nickname == name for row in frame.chat_list_items) > 1:
+        return False
+    ref = title_reference(frame)
+    return not (ref and ref.ambiguous) and all(m.chat_name == name for m in frame.messages)
+
+
+def appended(old, current, chat):
+    """Align visible bubbles. A scroll, lost anchor or OCR correction cannot trigger a reply."""
+    if not old:
+        return current
+    for n in range(min(len(old), len(current)), 0, -1):
+        if all(_match_single(a, b, chat) for a, b in zip(old[-n:], current[:n])):
+            return current[n:]
+    return []
+
+
+def signature(frame):
+    return [(m.sender_type, m.message_type, m.text, m.account, m.chatroom_id) for m in frame.messages]
+
+
+def frame_event_id(frame):
+    # A stable ID protects against a scroll back to the same incoming tail.
+    # OCR has no guaranteed WeChat message ID, so prefer skipping identical ambiguous repeats.
+    tail = [(m.sender_type.value, m.message_type, m.text, m.timestamp, m.server_id) for m in frame.messages[-6:]]
+    return hashlib.sha256(json.dumps(tail, ensure_ascii=False).encode()).hexdigest()
+
+
+class Monitor:
+    def __init__(self, agent: Agent, *, sender=None, refresh=None, switch=None):
+        if sender and (not agent.cfg.allow_send or refresh is None):
+            raise ValueError("发送需要 AGENT_ALLOW_SEND=1 和复核截图")
+        self.agent = agent
+        self.sender = sender
+        self.refresh = refresh
+        self.switch = switch
+        self.previous = {}
+        self.badges = None
+        self.selected = None
+        self.pending = {}
+
+    def step(self, frame: PerceptionResult | None):
+        if frame is None:
+            return Decision("error", "窗口或识别不可用")
+        # Upstream's cached frames intentionally have no messages or debug information.
+        if not frame.messages and frame.debug_info is None:
+            return Decision("idle", "画面未变化")
+        name = frame.chat_name
+        selected, self.selected = self.selected, None
+        unread = selected[1] if selected and selected[0] == name else 0
+        if usable(frame, self.agent.cfg.contacts):
+            result = self._receive(frame, unread)
+            if result.status != "idle":
+                return result
+        if self.switch and frame.window_rect and frame.scale_factor > 0 and not frame.is_service_account_list:
+            return self._switch_to_new(frame)
+        return Decision("idle", "等待白名单新消息")
+
+    def _switch_to_new(self, frame):
+        rows = frame.chat_list_items
+        counts = Counter(row.nickname for row in rows)
+        if self.badges is None:
+            self.badges = {}
+            for row in rows:
+                self.badges[row.nickname] = self._count(row)
+            return Decision("idle", "已记录初始未读数")
+        for row in rows:
+            name = row.nickname
+            if (
+                name not in self.agent.cfg.contacts
+                or counts[name] != 1
+                or _is_group_chat_name(name)
+                or name == frame.chat_name
+                or not name
+                or "…" in name
+                or "..." in name
+            ):
+                continue
+            count = self._count(row)
+            # A newly scrolled-in row may carry an old unread badge.
+            increase = count - self.badges.get(name, count)
+            if increase > 0 and self.switch(frame, row):
+                self.selected = (name, increase)
+                self.badges[name] = count
+                return Decision("switch", "切换到新增未读会话")
+            if increase <= 0:
+                self.badges[name] = count
+        return Decision("idle", "等待新消息")
+
+    @staticmethod
+    def _count(row):
+        text = str(row.unread_count)
+        return int(text) if text.isdecimal() and 0 < int(text) <= 99 else 0
+
+    def _receive(self, frame, unread):
+        chat = frame.chat_name
+        if self.badges is not None:
+            self.badges[chat] = 0
+        old = self.previous.get(chat)
+        # Only a newly observed sidebar badge authorizes reading the tail of an unseen chat.
+        if unread and old is None:
+            fresh = frame.messages[-unread:]
+        elif old is None:
+            fresh = []
+        else:
+            fresh = appended(old, frame.messages, chat)
+        self.previous[chat] = frame.messages
+        if chat in self.pending:
+            event_id, reply, submitted = self.pending[chat]
+            if time.monotonic() - submitted > 300:
+                del self.pending[chat]
+            elif any(m.sender_type == SenderType.SELF and m.text.strip() == reply for m in fresh):
+                self.agent.memory.status(chat, event_id, "confirmed")
+                del self.pending[chat]
+                if fresh[-1].sender_type == SenderType.SELF:
+                    return Decision("confirmed", "已看到本人新气泡")
+            else:
+                # Keep the last anchor so the eventual confirmation is compared to pre-submit bubbles.
+                self.previous[chat] = old
+                return Decision("pending", "等待发送确认，未重发")
+
+        # Only answer the consecutive incoming tail after the last manual reply.
+        parts = []
+        for msg in reversed(fresh):
+            if msg.sender_type != SenderType.OTHER or msg.sender == "自己":
+                break
+            parts.append(msg)
+        if not parts:
+            return Decision("idle", "无新增来信")
+        for part in parts:
+            reason = self.agent.reject(Event("", chat, part.text, part.message_type))
+            if reason:
+                return Decision("blocked", reason)
+        event = Event(frame_event_id(frame), chat, "\n".join(m.text for m in reversed(parts)))
+        try:
+            decision = self.agent.handle(event)
+        except Exception:
+            # Retry generation on the next full frame only. Never replay a submitted action.
+            if old is not None:
+                self.previous[chat] = old
+            elif unread:
+                self.previous.pop(chat, None)
+                self.selected = (chat, unread)
+            raise
+        if self.sender is None or decision.status != "draft":
+            return decision
+
+        checked = self.refresh()
+        if (
+            not usable(checked, self.agent.cfg.contacts)
+            or checked.chat_name != chat
+            or signature(frame) != signature(checked)
+        ):
+            decision.status = "stale"
+        else:
+            self.agent.memory.status(chat, event.id, "pending")
+            self.pending[chat] = (event.id, decision.reply, time.monotonic())
+            result = self.sender.send(decision.reply, chat_name=chat, reference=title_reference(checked))
+            decision.status = "pending" if result.success or result.unconfirmed else "failed"
+            if decision.status == "failed":
+                del self.pending[chat]
+        self.agent.memory.status(chat, event.id, decision.status)
+        return decision

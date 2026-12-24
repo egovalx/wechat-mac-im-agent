@@ -145,3 +145,6 @@ bandit-report.json
 /scripts/evaluate_c0_group_banter_candidate.py
 /scripts/replay_distilled_style_card_ab.py
 /src/tests/test_distilled_style_card_experiment.py
+
+# 本机验收输出和压缩包
+/deliverables/
