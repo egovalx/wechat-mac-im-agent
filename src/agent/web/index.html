@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>知回 · 个人微信助手</title>
+  <link rel="icon" href="/assets/mark.svg">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="brandmark" data-icon="mark"></span>知回<span class="subbrand">微信助手</span></div>
+  <nav>
+    <button id="conversations" class="active"><i data-icon="chat"></i>对话调试</button>
+    <button id="library"><i data-icon="book"></i>知识库</button>
+  </nav>
+  <button id="guide"><i data-icon="help"></i>使用指南</button>
+</header>
+<main>
+  <aside class="people">
+    <div class="section"><h2>模拟会话</h2><span class="number">03</span></div>
+    <div id="contacts"></div>
+    <div class="note">
+      <div><i data-icon="shield"></i>演示环境</div>
+      <p id="notice">只使用示例数据，不会读取或发送微信消息。</p>
+    </div>
+  </aside>
+  <section class="chat">
+    <div class="chat-head">
+      <h1 id="name"></h1><span class="pill" id="access"></span>
+      <button id="reset" title="清空当前会话与记忆"><i data-icon="reset"></i>重置会话</button>
+    </div>
+    <div id="thread" aria-live="polite"></div>
+    <div class="compose">
+      <div id="quick"></div>
+      <form>
+        <textarea aria-label="模拟来信" maxlength="2000" placeholder="输入一条消息，模拟对方发来微信…" rows="2"></textarea>
+        <div class="controls">
+          <span id="model"></span><span class="hint">Enter 发送</span>
+          <button id="send" type="submit" disabled>模拟发送<i data-icon="send"></i></button>
+        </div>
+      </form>
+      <div id="error" role="alert"></div>
+    </div>
+  </section>
+  <aside class="analysis">
+    <div class="section"><h2>本轮分析</h2><i data-icon="pulse"></i></div>
+    <div id="result"></div>
+    <h3>处理步骤</h3><div id="steps"></div>
+    <h3>会话记忆</h3><div id="memory"></div>
+  </aside>
+</main>
+<dialog id="modal">
+ <div class="section"><h2 id="modal-title"></h2><button id="close" aria-label="关闭"><i data-icon="close"></i></button></div>
+ <div id="modal-body"></div>
+</dialog>
+</body>
+</html>
