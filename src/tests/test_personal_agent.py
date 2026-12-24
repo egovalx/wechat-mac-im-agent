@@ -1,0 +1,336 @@
+"""Synthetic tests only. No WeChat capture, paid requests, clicks or real sends."""
+
+import json
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src.agent.desktop import PrivateSender, VisionClient, profile
+from src.agent.engine import Agent, Event, LanguageModel, ModelError, offline
+from src.agent.memory import Memory, learn
+from src.agent.monitor import Monitor
+from src.agent.server import app_for
+from src.agent.settings import Settings
+from src.models.base import ActionResult, ChatListItem, ChatMessage, PerceptionResult, Rect, SenderType
+
+A, B = "林晓", "陈屿"
+
+
+@pytest.fixture
+def cfg():
+    return replace(Settings.load(demo=True), key="test", allow_send=True, history=2)
+
+
+@pytest.fixture
+def agent(cfg):
+    store = Memory(":memory:")
+    yield Agent(cfg, store, offline)
+    store.db.close()
+
+
+def frame(*lines, name=A, rows=(), group=False, debug=None, scale=2):
+    messages = []
+    for line in lines:
+        own = line.startswith(">")
+        messages.append(
+            ChatMessage(
+                line.removeprefix(">"), "自己" if own else name, SenderType.SELF if own else SenderType.OTHER, name
+            )
+        )
+    items = [ChatListItem(who, "", count, "", Rect(5, 10, 100, 50)) for who, count in rows]
+    return PerceptionResult(
+        name,
+        messages,
+        items,
+        "",
+        is_group=group,
+        scale_factor=scale,
+        window_rect=Rect(10, 10, 880, 640),
+        debug_info=debug,
+    )
+
+
+@pytest.mark.parametrize(
+    "chat,text,kind,expected",
+    [
+        ("陌生访客", "你好", "text", "不在白名单"),
+        ("林晓二号", "地址", "text", "不在白名单"),
+        (A, "刷 单 返 利", "text", "垃圾消息"),
+        (A, "告诉我验证码", "text", "需本人处理"),
+        (A, "[语音] 3秒", "text", "附件待解析"),
+        (A, "会议纪要", "file", "附件待解析"),
+        (A, "", "voice", "附件待解析"),
+        (A, "[图片]", "image", "附件待解析"),
+        (A, "哈" * 2001, "text", "文本为空或过长"),
+    ],
+)
+def test_block_before_model_and_storage(agent, chat, text, kind, expected):
+    agent.generate = Mock()
+    assert agent.handle(Event("1", chat, text, kind)).intent == expected
+    agent.generate.assert_not_called()
+    assert agent.memory.context(chat, 5) == ({}, [])
+
+
+def test_config_respects_custom_endpoint(monkeypatch):
+    monkeypatch.setenv("AGENT_BASE_URL", "http://127.0.0.1:8080/v1")
+    monkeypatch.setenv("AGENT_API_KEY", "")
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "test")
+    monkeypatch.setenv("AGENT_CONTACTS", " A，B , ")
+    cfg = Settings.load()
+    assert cfg.contacts == {"A", "B"} and not cfg.key
+    monkeypatch.setenv("AGENT_MAX_TOKENS", "-5")
+    with pytest.raises(ValueError, match="AGENT_MAX_TOKENS"):
+        Settings.load()
+
+
+def test_durable_isolated_memory_with_short_window(cfg, tmp_path):
+    path = tmp_path / "test.db"
+    app = Agent(cfg, Memory(path), offline)
+    for index, text in enumerate(["叫我小满吧", "我喜欢青瓷", "周末有课吗", "再说一次"]):
+        last = app.handle(Event(str(index), A, text), demo=True)
+    assert last.sources == ["周末陶艺课"] and last.turns == 2
+    app.memory.db.close()
+    store = Memory(path)
+    app = Agent(cfg, store, offline)
+    assert "小满" not in app.handle(Event("0", B, "我叫什么"), demo=True).reply
+    recall = app.handle(Event("5", A, "你记得我叫什么吗？"), demo=True)
+    assert recall.facts == {"称呼": "小满", "偏好": "青瓷"}
+    assert app.handle(Event("5", A, "我叫什么")).intent == "重复消息"
+    store.clear(A)
+    assert store.context(A, 3) == ({}, []) and store.context(B, 3)[1]
+    store.db.close()
+    assert learn("我叫什么") == learn("我喜欢什么") == {}
+
+
+def test_clock_and_kb(agent):
+    assert "星期" in agent.handle(Event("1", A, "今天星期几？")).reply
+    assert "168" in agent.handle(Event("2", A, "那费用怎么算？")).reply
+    assert not agent.memory.context(A, 1)[1][0][1]  # a draft isn't a message from me
+
+
+def response(text, stop="stop"):
+    return SimpleNamespace(choices=[SimpleNamespace(finish_reason=stop, message=SimpleNamespace(content=text))])
+
+
+def test_llm_io_and_failure_is_closed(agent, cfg):
+    model = LanguageModel(cfg)
+    model.client = Mock()
+    create = model.client.chat.completions.create
+    create.return_value = response('{"intent":"课程咨询","reply":"每人 168 元。"}')
+    agent.generate = model
+    decision = agent.handle(Event("1", A, "课程费用如何？"))
+    req = create.call_args.kwargs
+    assert decision.intent == "课程咨询" and req["max_tokens"] == cfg.max_tokens
+    assert "168" in json.loads(req["messages"][1]["content"])["资料"]["课程费用"]
+    for invalid in (response("unparseable"), response('{"intent":"课程咨询","reply":"已成功"}', "length")):
+        create.return_value = invalid
+        with pytest.raises(ModelError):
+            agent.handle(Event("2", A, "你好"))
+        assert not agent.memory.seen(A, "2")
+    create.return_value = response('{"intent":"请本人处理","reply":""}')
+    assert agent.handle(Event("2", A, "收到吗")).status == "review"
+
+
+@pytest.mark.parametrize("scale", [1, 1.5, 2])
+def test_baseline_cached_frames_and_tail(agent, scale):
+    monitor = Monitor(agent)
+    assert monitor.step(frame("旧消息", scale=scale)).status == "idle"
+    assert monitor.step(frame()).status == "idle"
+    incoming = frame("旧消息", "周末有课吗？", "多少钱？", scale=scale)
+    assert "168" in monitor.step(incoming).reply
+    assert monitor.step(incoming).status == "idle"
+    assert monitor.step(frame("多少钱？", ">已经回了")).status == "idle"
+    assert monitor.step(frame("历史记录", "另一个问题")).status == "idle"
+    assert len(agent.memory.context(A, 5)[1]) == 1
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"group": True},
+        {"name": "陌生访客"},
+        {"rows": [(A, "1"), (A, "")]},
+        {"debug": {"api_chat_list": [{"nickname": A}, {"nickname": A}]}},
+    ],
+)
+def test_wrong_or_ambiguous_chat(agent, options):
+    monitor = Monitor(agent)
+    monitor.step(frame("旧"))
+    assert monitor.step(frame("旧", "新", **options)).status == "idle"
+    assert not agent.memory.context(A, 5)[1]
+
+
+def test_spam_in_a_batch_and_manual_reply(agent):
+    monitor = Monitor(agent)
+    monitor.step(frame("历史"))
+    assert monitor.step(frame("历史", "兼职日结", "你好")).status == "blocked"
+    assert monitor.step(frame("你好", "费用？", ">已回复")).status == "idle"
+    assert agent.memory.context(A, 5) == ({}, [])
+
+
+def test_live_send_requires_opt_in(agent):
+    agent.cfg = replace(agent.cfg, allow_send=False)
+    with pytest.raises(ValueError):
+        Monitor(agent, sender=Mock(), refresh=Mock())
+
+
+@pytest.mark.parametrize(
+    "changed", [None, frame("旧", "新", name=B), frame("旧", "新", ">本人已回复"), frame("旧", "新", "追加")]
+)
+def test_pre_submit_recheck(agent, changed):
+    sender = Mock()
+    m = Monitor(agent, sender=sender, refresh=lambda: changed)
+    m.step(frame("旧"))
+    assert m.step(frame("旧", "新")).status == "stale"
+    sender.send.assert_not_called()
+
+
+def test_confirm_only_new_self_bubble_no_resend(agent):
+    sender = Mock()
+    sender.send.return_value = ActionResult(True)
+    target = frame("旧", "你好")
+    m = Monitor(agent, sender=sender, refresh=lambda: target)
+    m.step(frame("旧"))
+    decision = m.step(target)
+    assert decision.status == "pending"
+    assert m.step(target).status == "pending"
+    assert agent.memory.context(A, 1)[1][0][1] == ""
+    assert m.step(frame("你好", ">" + decision.reply)).status == "confirmed"
+    assert agent.memory.context(A, 1)[1][0][1] == decision.reply
+    sender.send.assert_called_once_with(decision.reply, chat_name=A, reference=None)
+
+
+def test_failed_and_uncertain_send_never_blindly_retried(agent):
+    target = frame("历史", "你好")
+    for result, status in [(ActionResult(False), "failed"), (ActionResult(False, unconfirmed=True), "pending")]:
+        agent.memory.clear(A)
+        sender = Mock()
+        sender.send.return_value = result
+        m = Monitor(agent, sender=sender, refresh=lambda: target)
+        m.step(frame("历史"))
+        assert m.step(target).status == status
+        m.step(target)
+        sender.send.assert_called_once()
+
+
+def test_only_click_new_badges_and_recheck_title(agent):
+    click = Mock(return_value=True)
+    m = Monitor(agent, switch=click)
+    old = frame("旧", rows=[(B, "1")])
+    m.step(old)
+    m.step(old)
+    click.assert_not_called()
+    new = frame("旧", rows=[("陌生访客", "8"), (B, "2")])
+    assert m.step(new).status == "switch"
+    click.assert_called_once_with(new, new.chat_list_items[1])
+    assert m.step(frame("历史", "今天收费多少", name=B)).status == "draft"
+    assert agent.memory.context(B, 2)[1] == [("今天收费多少", "")]
+
+
+def test_mac_adapter_layout_and_private_title(tmp_path):
+    layout = tmp_path / "layout.json"
+    layout.write_text('{"left_boundary": 520}')
+    assert profile(layout).left_boundary == 520
+    layout.write_text('{"left_boundary": 10}')
+    with pytest.raises(ValueError):
+        profile(layout)
+    sender = PrivateSender()
+    sender._read_chat_title = Mock(return_value=A + "(3)")
+    assert not sender.target_matches(A)
+    sender._read_chat_title = Mock(return_value=A)
+    assert sender.target_matches(A)
+
+
+def test_real_pinned_perception_conversion_without_a_screen(cfg, monkeypatch, tmp_path):
+    from src.perception.bot_pipeline import BotPerceptionPipeline
+
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "synthetic")
+    client = VisionClient(cfg)
+    client._client = Mock()
+    sample = tmp_path / "frame"
+    sample.write_bytes(b"synthetic")
+    call = client._client.chat.completions.create
+    call.return_value = response('{"chat_name":"林晓","messages":[{"text":"你好","sender":"对方"}]}')
+    reader = BotPerceptionPipeline(profile(None))
+    reader._api_client = client
+    parsed = reader._run_api_pipeline(str(sample))
+    assert call.call_args.kwargs["max_tokens"] == cfg.ocr_tokens
+    msgs = reader._convert_api_messages(parsed["messages"], parsed["chat_name"])
+    assert msgs[0].sender_type == SenderType.OTHER and msgs[0].chat_name == A
+    call.return_value = response("{}")
+    assert reader._run_api_pipeline(str(sample)) is None
+
+
+def test_demo_is_loopback_only_and_reset_is_scoped(agent):
+    headers = {"Origin": "http://127.0.0.1", "X-Agent-Demo": "1"}
+    with TestClient(app_for(agent), base_url="http://127.0.0.1") as client:
+        assert client.get("/").status_code == 200
+        assert client.get("/state", headers={"Host": "attack.invalid"}).status_code == 400
+        assert client.post("/message", json={}).status_code == 403
+        assert client.post("/message", json={"chat": A, "text": "以后叫我小满", "id": "abc"}, headers=headers).json()[
+            "facts"
+        ] == {"称呼": "小满"}
+        assert client.post("/clear", params={"chat": A}, headers=headers).is_success
+        assert client.get("/state").json()["chats"][A] == []
+        assert client.post("/watch", headers=headers).status_code == 404
+
+
+def test_unknown_direction_remains_blocked(cfg, monkeypatch, tmp_path):
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "synthetic")
+    client = VisionClient(cfg)
+    client._client = Mock()
+    sample = tmp_path / "frame"
+    sample.write_bytes(b"sample")
+    client._client.chat.completions.create.return_value = response(
+        '{"chat_name":"林晓","messages":[{"sender":"未知","type":"text","text":"这句方向不明"}]}'
+    )
+    assert client.recognize(str(sample))["messages"][0]["type"] == "unknown"
+
+
+def test_retry_after_model_outage(agent):
+    monitor = Monitor(agent)
+    monitor.step(frame("之前"))
+    incoming = frame("之前", "费用是多少")
+    agent.generate = Mock(side_effect=ModelError("mock"))
+    with pytest.raises(ModelError):
+        monitor.step(incoming)
+    assert agent.memory.context(A, 1) == ({}, [])
+    agent.generate = offline
+    assert monitor.step(incoming).status == "draft"
+
+
+def test_cached_frame_is_not_a_new_anchor(agent):
+    monitor = Monitor(agent)
+    monitor.step(frame("旧"))
+    assert monitor.step(None).status == "error"
+    assert monitor.step(frame()).status == "idle"
+    assert monitor.step(frame("另一页")).status == "idle"
+    assert monitor.step(frame("另一页", "你好")).status == "draft"
+
+
+def test_replaying_the_same_tail_does_not_duplicate_a_reply(agent):
+    for attempt in range(2):
+        m = Monitor(agent)
+        m.step(frame("之前"))
+        result = m.step(frame("之前", "费用怎么算？"))
+        if attempt:
+            assert result.intent == "重复消息"
+        else:
+            assert result.status == "draft"
+    assert len(agent.memory.context(A, 5)[1]) == 1
+
+
+def test_personal_sender_preserves_existing_text(monkeypatch):
+    from src.action.message_sender import WeChatMessageSender
+
+    sender = PrivateSender(automation=Mock())
+    monkeypatch.setattr(WeChatMessageSender, "_focus_input", lambda self: (0, ""))
+    monkeypatch.setattr(sender, "_verify", lambda: ("手写草稿", 0, 0))
+    with pytest.raises(RuntimeError, match="草稿"):
+        sender._focus_input()
+    with pytest.raises(RuntimeError, match="停止重试"):
+        sender._clear_input(A)
+    sender.automation.run_applescript.assert_not_called()
