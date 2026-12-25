@@ -159,6 +159,42 @@ def test_build_adaptive_reader_lowers_both_capture_and_pipeline_min_dimensions(m
     assert reader._check_pixel_diff(str(p0), str(p2), reader.message_region) == 0.0
 
 
+def test_adaptive_layout_parser_parses_1x_733x640_sidebar_and_red_dot(tmp_path):
+    from PIL import Image
+    from wechat_reader.models.base import OCRTextElement, Point
+
+    from src.agent.desktop import AdaptiveLayoutParser, profile
+
+    def el(text: str, x: int, y: int, w: int, h: int) -> OCRTextElement:
+        return OCRTextElement(text, Rect(x, y, w, h), Point(x + w // 2, y + h // 2), 0.99)
+
+    # Simulate user's exact 1.0x non-Retina 733x640 Mac WeChat window (divider at x=260)
+    img = Image.new("RGB", (733, 640), (255, 255, 255))
+    img.paste((242, 242, 242), (0, 0, 260, 640))
+    img.paste((225, 225, 225), (260, 0, 261, 640))
+    # Draw a 10x10 red unread dot at top-right of Row 1 avatar (x=94..104, y=60..70)
+    img.paste((250, 60, 50), (94, 60, 104, 70))
+    shot = tmp_path / "wechat_1x.png"
+    img.save(shot)
+
+    # Short name "测试1" at x=114, y=64 (1x area = 32x14 = 448 < old hardcoded 1000, x=114 < old hardcoded 150!)
+    elements = [
+        el("公众号", 280, 18, 46, 18),
+        el("测试1", 114, 64, 32, 14),
+        el("你好呀", 114, 84, 38, 12),
+        el("17:52", 212, 64, 34, 12),
+        el("林晓", 114, 128, 28, 14),
+        el("好的", 114, 148, 26, 12),
+    ]
+    parser = AdaptiveLayoutParser(profile(None))
+    layout = parser.parse(elements, str(shot))
+    assert layout.chat_name == "公众号"
+    assert [r.nickname for r in layout.chat_list_items] == ["测试1", "林晓"]
+    assert layout.chat_list_items[0].unread_count == "1"
+    assert layout.chat_list_items[0].timestamp == "17:52"
+    assert layout.chat_list_items[1].unread_count == ""
+
+
 def test_mirror_preserves_simulated_replies_across_ocr_name_bubble_jitter_and_rekey(tmp_path):
     cfg = Settings.load(demo=True, isolated=True)
     wl_path = tmp_path / "whitelist.json"

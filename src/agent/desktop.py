@@ -50,55 +50,158 @@ def detect_divider_x(image_path: str) -> tuple[int, int, int | None]:
 
 
 class AdaptiveLayoutParser(BotLayoutParser):
-    """Auto-adapt sidebar boundary and header/input zones to arbitrary resized WeChat windows."""
+    """Auto-adapt sidebar boundary, 1x/2x scaling, and red-dot badge detection to any WeChat window."""
 
     def _parse_chat_list(self, left_elements, image_path: str = ""):
-        rows = super()._parse_chat_list(left_elements, image_path)
-        if not rows or not image_path:
-            return rows
+        import re
+
         import numpy as np
         from PIL import Image
         from scipy import ndimage
+        from src.models.base import ChatListItem, Rect
 
-        try:
-            with Image.open(image_path) as image:
-                strip = image.crop((0, 0, self._scaled_left_boundary, image.height))
-                r, g, b = np.asarray(strip.convert("RGB"), dtype=np.int16).transpose(2, 0, 1)
-            labels, _ = ndimage.label((r > 195) & (r - g > 45) & (r - b > 45))
-            regions = ndimage.find_objects(labels)
-            h_img, w_img = labels.shape
-            for row in rows:
-                if row.unread_count:
-                    continue
-                x, y = row.rect.x, row.rect.y
-                y1, y2 = max(0, y - 28), min(h_img, y + 20)
-                x1, x2 = max(0, x - 56), min(w_img, x + 6)
-                if y1 >= y2 or x1 >= x2:
-                    continue
-                corner = labels[y1:y2, x1:x2]
-                for label, pixels in zip(*np.unique(corner, return_counts=True)):
-                    if label and pixels >= 20:
-                        ys, xs = regions[label - 1]
-                        if xs.stop - xs.start <= 56 and ys.stop - ys.start <= 48:
-                            row.unread_count = "1"
-                            break
-        except Exception:
-            pass
-        return rows
+        divider_x = getattr(self, "_scaled_left_boundary", self.profile.left_boundary)
+        header_h = getattr(self, "_scaled_title_y_max", self.profile.title_y_max)
+        if divider_x <= 0 or not left_elements:
+            return []
+
+        # Scale-independent sidebar zones (works identically on 1x 733x640 and 2x Retina 1760x1280)
+        # Left icon rail (~0..20%), avatar (~20..36%), nickname/preview (~28..80%), timestamp (~66..96%)
+        nick_x_min = int(divider_x * 0.28)
+        nick_x_max = int(divider_x * 0.80)
+        ts_x_min = int(divider_x * 0.66)
+        min_text_h = max(8, int(header_h * 0.16))
+        group_y_gap = max(26, int(header_h * 0.72))
+
+        ts_re = re.compile(r"^(?:昨天|前天|今天|星期[一二三四五六日天]|周[一二三四五六日天]|\d{1,2}[:：]\d{2}|\d{2,4}[/-]\d{1,2}(?:[/-]\d{1,2})?)$")
+        elems = [e for e in left_elements if e.center.y > header_h and e.bbox.x < divider_x]
+        elems.sort(key=lambda e: (e.center.y, e.bbox.x))
+        if not elems:
+            return []
+
+        nick_col = []
+        for e in elems:
+            txt = e.text.strip()
+            if not txt or e.bbox.height < min_text_h:
+                continue
+            if not (nick_x_min <= e.bbox.x <= nick_x_max):
+                continue
+            if e.bbox.x >= ts_x_min and ts_re.match(txt):
+                continue
+            # Exclude tiny pure-digit unread badges sitting on the avatar's right edge
+            if txt.isdigit() and e.bbox.width < divider_x * 0.09 and e.bbox.x < divider_x * 0.44:
+                continue
+            nick_col.append(e)
+        if not nick_col:
+            return []
+
+        nick_col.sort(key=lambda e: e.center.y)
+        groups: list[list] = [[nick_col[0]]]
+        for e in nick_col[1:]:
+            if e.center.y - groups[-1][0].center.y < group_y_gap:
+                groups[-1].append(e)
+            else:
+                groups.append([e])
+
+        # Prepare pixel red-badge map once across the left sidebar strip
+        labels = None
+        regions = None
+        h_img = w_img = 0
+        if image_path:
+            try:
+                with Image.open(image_path) as image:
+                    strip = image.crop((0, 0, min(divider_x, image.width), image.height))
+                    r, g, b = np.asarray(strip.convert("RGB"), dtype=np.int16).transpose(2, 0, 1)
+                labels, _ = ndimage.label((r > 190) & (r - g > 45) & (r - b > 45))
+                regions = ndimage.find_objects(labels)
+                h_img, w_img = labels.shape
+            except Exception:
+                labels = None
+
+        scale_unit = max(1.0, header_h / 52.0)
+        min_red_pixels = max(12, int(16 * scale_unit * scale_unit))
+        max_badge_w = max(28, int(36 * scale_unit))
+        max_badge_h = max(24, int(30 * scale_unit))
+
+        blocked = {"订阅号", "服务号", "公众号"}
+        items: list[ChatListItem] = []
+        for grp in groups:
+            grp.sort(key=lambda e: (e.center.y, e.bbox.x))
+            top_el = grp[0]
+            nickname = re.sub(r"\s+\d{1,2}[:：]\d{2}$", "", top_el.text.strip()).strip()
+            nickname = re.sub(r"(?:昨天|今天)\s+\d{1,2}[:：]\d{2}$", "", nickname).strip()
+            if not nickname or nickname in blocked:
+                continue
+            preview = grp[-1].text.strip() if len(grp) > 1 else ""
+
+            # Find matching timestamp on the right side of the same row
+            timestamp = ""
+            for e in elems:
+                if e.bbox.x >= ts_x_min and abs(e.center.y - top_el.center.y) <= group_y_gap * 0.65:
+                    if ts_re.match(e.text.strip()):
+                        timestamp = e.text.strip()
+                        break
+
+            # 1) OCR digit badge near avatar top-right corner
+            unread_count = ""
+            badge_x1 = max(0, top_el.bbox.x - int(divider_x * 0.24))
+            badge_x2 = min(divider_x, top_el.bbox.x + int(divider_x * 0.04))
+            badge_y1 = max(0, top_el.bbox.y - int(header_h * 0.35))
+            badge_y2 = top_el.bbox.y + int(header_h * 0.45)
+            for e in elems:
+                txt = e.text.strip()
+                if (
+                    txt.isdigit()
+                    and 0 < int(txt) <= 99
+                    and badge_x1 <= e.center.x <= badge_x2
+                    and badge_y1 <= e.center.y <= badge_y2
+                    and e.bbox.width <= max_badge_w
+                    and e.bbox.height <= max_badge_h
+                ):
+                    unread_count = txt
+                    break
+
+            # 2) Pixel red-dot / red-pill badge fallback in avatar top-right corner
+            if not unread_count and labels is not None and regions is not None:
+                ry1, ry2 = max(0, badge_y1), min(h_img, badge_y2)
+                rx1, rx2 = max(0, badge_x1), min(w_img, badge_x2)
+                if ry1 < ry2 and rx1 < rx2:
+                    corner = labels[ry1:ry2, rx1:rx2]
+                    for lbl, pixels in zip(*np.unique(corner, return_counts=True)):
+                        if lbl and pixels >= min_red_pixels:
+                            ys, xs = regions[lbl - 1]
+                            if (xs.stop - xs.start) <= max_badge_w and (ys.stop - ys.start) <= max_badge_h:
+                                unread_count = "1"
+                                break
+
+            min_x = min(e.bbox.x for e in grp)
+            min_y = min(e.bbox.y for e in grp)
+            max_x = max(e.bbox.x + e.bbox.width for e in grp)
+            max_y = max(e.bbox.y + e.bbox.height for e in grp)
+            items.append(
+                ChatListItem(
+                    nickname=nickname,
+                    last_message_preview=preview,
+                    unread_count=unread_count,
+                    timestamp=timestamp,
+                    rect=Rect(x=min_x, y=min_y, width=max(1, max_x - min_x), height=max(1, max_y - min_y)),
+                )
+            )
+        return items
 
     def parse(self, elements, image_path: str):
         base = self.profile
         try:
             width, height, divider_x = detect_divider_x(image_path)
             if divider_x is not None and width > 0 and height > 0:
-                title_h = max(44, min(140, int(height * 0.068)))
+                title_h = max(44, min(140, int(height * 0.075)))
                 input_h = max(110, min(320, int(height * 0.21)))
                 self.profile = replace(
                     base,
                     window_width=width,
                     window_height=height,
                     left_boundary=divider_x,
-                    chat_list_x_max=max(1, int(divider_x * 0.78)),
+                    chat_list_x_max=max(1, int(divider_x * 0.80)),
                     title_y_max=title_h,
                     input_y_min=max(title_h + 100, height - input_h),
                 )
@@ -112,6 +215,18 @@ class AdaptivePerceptionPipeline(BotPerceptionPipeline):
 
     MIN_WINDOW_WIDTH = 500
     MIN_WINDOW_HEIGHT = 460
+
+    def _merge_chat_list(self, local_chat_list, api_chat_list, window_rect=None):
+        """Merge Vision API sidebar metadata without letting '0' wipe out locally detected red dots."""
+        merged = super()._merge_chat_list(local_chat_list, api_chat_list, window_rect)
+        by_y = {row.rect.y: row.unread_count for row in local_chat_list}
+        fixed = []
+        for row in merged:
+            u = str(row.unread_count or "").strip()
+            if (not u or u == "0") and by_y.get(row.rect.y):
+                row = replace(row, unread_count=by_y[row.rect.y])
+            fixed.append(row)
+        return fixed
 
     def _check_pixel_diff(self, prev_path: str, curr_path: str, region: tuple) -> float:
         """Detect even subtle light-mode bubbles (#FFFFFF on #F5F5F5 -> diff=10) without extra idle calls."""

@@ -612,6 +612,16 @@ class MirrorBridge:
             # Run Monitor (read-only in mirror mode; verified PrivateSender when user enables live send)
             decision = self.monitor.step(frame)
             dec_dict = asdict(decision)
+            if self._live_switch and self._diag_log_enabled and decision.status == "idle":
+                wl_rows = [
+                    f"{r.nickname}(u={r.unread_count or 0})"
+                    for r in frame.chat_list_items
+                    if matches_whitelist(r.nickname, self.agent.cfg.contacts)
+                ]
+                summary = f"rows={len(frame.chat_list_items)} wl={','.join(wl_rows) or 'none'}"
+                if summary != getattr(self, "_last_sidebar_diag", ""):
+                    self._last_sidebar_diag = summary
+                    self._append_diag_log(time.strftime("%H:%M:%S"), "侧栏扫描", summary)
             if decision.status in (
                 "draft",
                 "demo",
