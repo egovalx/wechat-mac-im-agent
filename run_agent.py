@@ -42,6 +42,14 @@ def main():
     sim.add_argument("--provider", choices=[*PROVIDERS, "custom"], help="选择云端供应商，需配合 --llm")
     sim.add_argument("--port", type=int, default=8767)
     sim.add_argument("--windows", action="store_true", help="打开独立的 Mac 模拟微信和抓取控制台")
+    mirror_cmd = commands.add_parser(
+        "mirror",
+        help="真机镜像模拟模式：只读抓取真实微信消息同步至模拟微信，所有自动回复仅落在模拟机（零风控）",
+    )
+    mirror_cmd.add_argument("--llm", action="store_true", help="使用配置的云端大模型生成模拟回复")
+    mirror_cmd.add_argument("--provider", choices=[*PROVIDERS, "custom"], help="选择云端供应商，需配合 --llm")
+    mirror_cmd.add_argument("--port", type=int, default=8770)
+    mirror_cmd.add_argument("--windows", action="store_true", help="打开独立的 Mac 模拟微信和镜像控制台")
     commands.add_parser("doctor", help="只检查环境与权限，不截图")
     live = commands.add_parser("watch", help="真实微信窗口轮询，默认只生成草稿")
     live.add_argument("--send", action="store_true", help="真实发送，需 AGENT_ALLOW_SEND=1")
@@ -69,6 +77,45 @@ def main():
             parser.error("--provider 需要同时指定 --llm")
         os.environ["AGENT_PROVIDER"] = args.provider
     os.umask(0o077)
+    if args.command == "mirror":
+        from src.agent.desktop import check, live_whitelist
+        from src.agent.mirror import MirrorBridge
+
+        cfg = Settings.load(demo=False)
+        if not check(cfg, control=False, allow_empty_contacts=True):
+            raise ValueError("真机镜像需要屏幕录制权限与 DASHSCOPE_API_KEY（以及云端模式下的回复模型密钥）。未读取微信。")
+        model = LanguageModel(cfg) if args.llm else None
+        bridge = MirrorBridge(cfg, whitelist=live_whitelist(cfg), model=model)
+        print(
+            "真机镜像模拟模式 · 仅只读抓取真实微信，绝不操作真机或发送消息；所有自动回复仅出现在模拟微信窗口。",
+            flush=True,
+        )
+        bridge.start()
+        try:
+            if args.windows:
+                from src.agent.native import launch
+
+                launch(llm=args.llm, mirror=bridge)
+            else:
+                import uvicorn
+
+                from src.agent.simulator import simulator_app
+
+                print(
+                    f"模拟微信（真机镜像） http://127.0.0.1:{args.port}/\n镜像控制台 http://127.0.0.1:{args.port}/control",
+                    flush=True,
+                )
+                uvicorn.run(
+                    simulator_app(llm=args.llm, mirror=bridge),
+                    host="127.0.0.1",
+                    port=args.port,
+                    access_log=False,
+                    ws="websockets-sansio",
+                    ws_max_size=524288,
+                )
+        finally:
+            bridge.stop()
+        return
     if args.command == "sim":
         if args.llm:
             print("云端模拟模式 · 来信、当前会话上下文与示例资料将提交给配置的模型，请勿输入隐私数据。", flush=True)

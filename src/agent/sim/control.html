@@ -13,7 +13,7 @@
 <body class="control">
 <header class="bar">
   <div class="product"><img src="/sim/icon.svg" alt="" width="32" height="32"><h1>抓取控制台</h1></div>
-  <span class="isolation"><i data-icon="shield"></i>本地隔离 · 不连接微信</span>
+  <span class="isolation" id="isolationPill"><i data-icon="shield"></i>本地隔离 · 不连接微信</span>
   <div class="head-tools">
     <button id="viewKb" title="上传 Word/TXT、粘贴文本导入或管理知识库"><i data-icon="upload"></i><span>导入资料</span></button>
     <button id="theme" title="切换微信窗口外观" aria-label="切换微信窗口外观"><i data-icon="moon"></i></button>
@@ -31,6 +31,16 @@
     <div class="panelhead"><span id="model">正在检查模型</span><label class="toggle">自动轮询 <input type="checkbox" checked id="auto"></label></div>
     <div class="tabs"><button id="manualTab" class="selected">模拟来信</button><button id="kbTab">知识库 <b id="kbCount"></b></button><button id="suiteTab">收发测试 <b id="count"></b></button></div>
     <div id="warning" hidden>云端模式会提交模拟消息、历史和示例资料，并产生费用。请勿输入隐私信息。</div>
+    <div id="mirrorBar" class="mirror-bar" hidden>
+      <div class="mirror-top">
+        <span id="mirrorStatus">等待读取真机微信窗口…</span>
+        <button id="mirrorPause" type="button">暂停同步</button>
+      </div>
+      <form id="mirrorAddWl" class="mirror-wl-form">
+        <input id="mirrorWlInput" type="text" placeholder="输入真机私聊完整备注名，随时加入白名单…" maxlength="64">
+        <button type="submit" class="primary">+ 加入白名单</button>
+      </form>
+    </div>
     <section id="manual">
       <form id="compose">
         <div class="wl-head">

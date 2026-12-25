@@ -51,6 +51,10 @@ class ContactRequest(BaseModel):
     name: str = Field(min_length=1, max_length=64)
 
 
+class PauseRequest(BaseModel):
+    paused: bool
+
+
 class TabControls(SystemAutomation):
     """Interpret only the sender's three editing operations. Never execute scripts or use the OS clipboard."""
 
@@ -185,19 +189,21 @@ class TabSession:
         self.memory.db.close()
 
 
-def simulator_app(*, llm=False):
+def simulator_app(*, llm=False, mirror=None):
     # Only the local process owner can opt in. The page cannot enable cloud access on its own.
-    model = LanguageModel(Settings.load(demo=True)) if llm else None
+    model = (mirror.model if mirror is not None else (LanguageModel(Settings.load(demo=True)) if llm else None))
     default_cfg = Settings.load(demo=True, isolated=True)
     default_rows = load_knowledge(default_cfg.knowledge)
     default_contacts = sorted(default_cfg.contacts)
-    active_rows: list[dict] = [dict(r) for r in default_rows]
+    active_rows: list[dict] = [dict(r) for r in (mirror.agent.rows if mirror is not None else default_rows)]
     active_contacts: list[str] = list(default_contacts)
     recent_candidates: list[dict] = []
     live_sessions: set[TabSession] = set()
 
     def broadcast_rows():
         snapshot = [dict(r) for r in active_rows]
+        if mirror is not None:
+            mirror.set_rows(snapshot)
         for tab in list(live_sessions):
             tab.set_rows(snapshot)
 
@@ -245,7 +251,11 @@ def simulator_app(*, llm=False):
 
     @app.get("/mode")
     def mode():
-        return {"model": model.cfg.model if model else "offline", "cloud": bool(model)}
+        return {
+            "model": model.cfg.model if model else "offline",
+            "cloud": bool(model),
+            "mirror": mirror is not None,
+        }
 
     @app.get("/knowledge")
     def kb_rows():
@@ -316,10 +326,19 @@ def simulator_app(*, llm=False):
 
     @app.get("/contacts")
     def get_contacts():
+        if mirror is not None:
+            return mirror.whitelist.snapshot()
         return {"contacts": list(active_contacts), "candidates": list(recent_candidates)}
 
     @app.post("/contacts/add")
     def add_contact(req: ContactRequest):
+        if mirror is not None:
+            try:
+                res = mirror.whitelist.add(req.name)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from None
+            snap = mirror.whitelist.snapshot()
+            return {"ok": True, "added": res["added"], "name": res["name"], **snap}
         try:
             clean = valid_private_contact(req.name)
         except ValueError as exc:
@@ -333,6 +352,10 @@ def simulator_app(*, llm=False):
 
     @app.post("/contacts/remove")
     def remove_contact(req: ContactRequest):
+        if mirror is not None:
+            res = mirror.whitelist.remove(req.name)
+            snap = mirror.whitelist.snapshot()
+            return {"ok": True, "removed": res["removed"], "name": res["name"], **snap}
         clean = req.name.strip()
         removed = clean in active_contacts
         if removed:
@@ -342,10 +365,33 @@ def simulator_app(*, llm=False):
 
     @app.post("/contacts/reset")
     def reset_contacts():
+        if mirror is not None:
+            mirror.whitelist.clear_candidates()
+            return {"ok": True, **mirror.whitelist.snapshot()}
         active_contacts[:] = list(default_contacts)
         recent_candidates.clear()
         broadcast_contacts()
         return {"ok": True, "contacts": list(active_contacts), "candidates": []}
+
+    @app.get("/mirror/state")
+    def mirror_state():
+        if mirror is None:
+            raise HTTPException(404, "当前未开启真机镜像模式")
+        return mirror.state_snapshot()
+
+    @app.post("/mirror/pause")
+    def mirror_pause(req: PauseRequest):
+        if mirror is None:
+            raise HTTPException(404, "当前未开启真机镜像模式")
+        mirror.set_paused(req.paused)
+        return mirror.state_snapshot()
+
+    @app.post("/mirror/clear")
+    def mirror_clear():
+        if mirror is None:
+            raise HTTPException(404, "当前未开启真机镜像模式")
+        mirror.clear_mirror()
+        return mirror.state_snapshot()
 
     pairs: dict[tuple[str, str], WebSocket] = {}
 

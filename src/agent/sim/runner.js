@@ -83,7 +83,8 @@ function log(label,text,cl=''){
  add(row,'time','',new Date().toTimeString().slice(0,8));add(row,'b','',label);add(row,'span','',text);
  eventsBox.prepend(row);if(eventsBox.children.length>50)eventsBox.lastChild.remove();
 }
-let mode,knowledgeSelected=false;
+const kbHeaders={'Content-Type':'application/json','X-Sim-Control':'1'};
+let mode,knowledgeSelected=false,mirrorVersion=-1,mirrorPaused=false;
 function connection(offline=false,suite=false){
  const qs=[];
  if(offline)qs.push('offline=1');
@@ -124,14 +125,16 @@ function connection(offline=false,suite=false){
 }
 function lock(){
  const offline=!connected||!manual||manual.socket.readyState!==WebSocket.OPEN;
- $('#once').disabled=$('#reset').disabled=$('#run').disabled=running||polling||offline;
- $('#inject').disabled=running||offline||!$('#incoming').value.trim();
- $('#auto').disabled=running||offline;
+ const isMirror=Boolean(mode?.mirror);
+ $('#once').disabled=$('#reset').disabled=$('#run').disabled=running||polling||offline||isMirror;
+ $('#inject').disabled=running||offline||isMirror||!$('#incoming').value.trim();
+ $('#auto').disabled=running||offline||isMirror;
  $('#theme').disabled=running||offline;$('#open').disabled=connected;
  $('#run').lastChild.textContent=running?'测试中…':knowledgeSelected?'测知识库':'一键测试';
- $('#kbTab').disabled=$('#suiteTab').disabled=running;
+ $('#kbTab').disabled=$('#suiteTab').disabled=running||isMirror;
 }
 async function tick(force=false,reset=false){
+ if(mode?.mirror)return;
  if(!connected||running||polling||!manual||manual.socket.readyState!==WebSocket.OPEN)return;
  polling=true;lock();
  try{
@@ -351,9 +354,10 @@ function pair(){
    if(m.pair===true){
      manual=connection();
      try{
-       await manual.ready;connected=true;await syncWhitelistFromServer();await manual.step(true);
-       $('#link').classList.add('ready');$('#link').lastChild.textContent='模拟器已连接';
-       log('就绪','已识别独立窗口，等待新消息');log('白名单',whitelistContacts.join('、')||'（空）');lock();
+       await manual.ready;connected=true;await syncWhitelistFromServer();
+       if(mode?.mirror){mirrorVersion=-1;await pollMirror();}else{await manual.step(true);}
+       $('#link').classList.add('ready');$('#link').lastChild.textContent=mode?.mirror?'真机镜像已连接':'模拟器已连接';
+       log('就绪',mode?.mirror?'已连接真机只读镜像（所有回复仅落在模拟机，零风控）':'已识别独立窗口，等待新消息');log('白名单',whitelistContacts.join('、')||'（空）');lock();
      }catch(err){log('错误',err.message,'red');disconnected();}
      return;
    }
@@ -376,7 +380,6 @@ $('#open').onclick=()=>window.open('/?room='+encodeURIComponent(room),'wechat-sa
 
 /* ==================== Knowledge Upload & Management UI ==================== */
 let kbRows=[],previewRows=[],selectedFile=null,editingIndex=-1;
-const kbHeaders={'Content-Type':'application/json','X-Sim-Control':'1'};
 async function kbApi(path,body){
   const res=await fetch(path,body?{method:'POST',headers:kbHeaders,body:JSON.stringify(body)}:{});
   const data=await res.json().catch(()=>({}));
@@ -627,11 +630,58 @@ $('#viewKb').onclick=async()=>{
   switchKbModalTab(false);
   $('#kbDialog').showModal();
 };
+async function pollMirror(){
+  if(!mode?.mirror)return;
+  try{
+    const snap=await kbApi('/mirror/state');
+    mirrorPaused=Boolean(snap.paused);
+    $('#mirrorStatus').textContent=snap.error||snap.status||'真机只读镜像运行中';
+    $('#mirrorPause').textContent=mirrorPaused?'恢复同步':'暂停同步';
+    whitelistContacts=snap.contacts||[];
+    whitelistCandidates=snap.candidates||[];
+    renderWlControls();
+    if(snap.version!==mirrorVersion){
+      mirrorVersion=snap.version;
+      if(connected)await invoke({op:'mirror_sync',state:snap}).catch(()=>{});
+      if(Array.isArray(snap.events)&&snap.events.length){
+        eventsBox.replaceChildren();
+        snap.events.forEach(ev=>{
+          const row=document.createElement('div');row.className='log '+(ev.tone||'');
+          add(row,'time','',ev.time||'');add(row,'b','',ev.label||'');add(row,'span','',ev.text||'');
+          if(ev.reply){
+            const cp=add(row,'button','log-copy','复制回复');cp.type='button';
+            cp.onclick=()=>{navigator.clipboard?.writeText(ev.reply).catch(()=>{});cp.textContent='已复制';setTimeout(()=>cp.textContent='复制回复',1500);};
+          }
+          eventsBox.append(row);
+        });
+      }
+    }
+  }catch{}
+}
+$('#mirrorPause').onclick=async()=>{
+  try{await kbApi('/mirror/pause',{paused:!mirrorPaused});await pollMirror();}catch(err){log('异常',err.message,'red');}
+};
+$('#mirrorAddWl').onsubmit=async e=>{
+  e.preventDefault();
+  const raw=$('#mirrorWlInput').value.trim();if(!raw)return;
+  const names=raw.split(/[,，\n]/).map(s=>s.trim()).filter(Boolean);
+  for(const name of names)await mutateWhitelist('add',name);
+  $('#mirrorWlInput').value='';
+  await pollMirror();
+};
 showCases();lock();
 fetch('/mode').then(r=>r.json()).then(config=>{
  mode=config;
- $('#model').textContent=mode.cloud?'云端 · '+mode.model:'离线 · 本地知识库';
- $('#warning').hidden=!mode.cloud;
+ if(mode.mirror){
+   $('#isolationPill').innerHTML=icon('shield')+'真机只读镜像 · 回复仅落在模拟机（零风控）';
+   $('#model').textContent='真机镜像 · '+(mode.cloud?mode.model:'离线规则');
+   $('#mirrorBar').hidden=false;
+   $('#warning').hidden=false;
+   $('#warning').textContent='真机镜像模式仅做只读截图识别，绝不点击或发送真机微信；所有自动回复只出现在左侧模拟微信窗口。';
+ }else{
+   $('#model').textContent=mode.cloud?'云端 · '+mode.model:'离线 · 本地知识库';
+   $('#warning').hidden=!mode.cloud;
+ }
  pair();
 }).catch(()=>log('异常','读取模型配置失败，请重新启动模拟器','red'));
-setInterval(()=>{if($('#auto').checked)tick();},1000);
+setInterval(()=>{if(mode?.mirror)pollMirror();else if($('#auto').checked)tick();},1200);

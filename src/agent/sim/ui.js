@@ -107,7 +107,7 @@ function renderList(){
     const item=state.items[id];
     if(!item.muted)totalUnread+=item.unread;
     const last=item.messages.at(-1);
-    const previewText=last?.recalled?(last.self?'你撤回了一条消息':item.name+'撤回了一条消息'):(last?.text||'');
+    const previewText=last?.recalled?(last.self?'你撤回了一条消息':item.name+'撤回了一条消息'):(last?.text||item.preview||'');
     if(kw&&![item.name,previewText].join(' ').toLowerCase().includes(kw))continue;
     const cls='peer'+(id===state.active?' active':'')+(item.pinned?' pinned':'');
     const row=add(nav,'button',cls);
@@ -169,8 +169,9 @@ function renderClient(){
   $('#title').textContent=item.name;
   thread.replaceChildren();
   add(thread,'div','stamp','10:12');
+  const baseLen=seeds[state.active]?.[3]?.length??-1;
   for(const [idx,m] of item.messages.entries()){
-    if(idx===seeds[state.active][3].length&&m.time)add(thread,'div','stamp',m.time);
+    if(baseLen>=0&&idx===baseLen&&m.time)add(thread,'div','stamp',m.time);
     if(m.recalled){
       add(thread,'div','sys-tip',m.self?'你撤回了一条消息':item.name+'撤回了一条消息');
       continue;
@@ -183,6 +184,7 @@ function renderClient(){
     renderBubbleContent(body,m);
     body.oncontextmenu=e=>{e.preventDefault();showMsgMenu(e,idx,m);};
     if(m.quote)add(col,'div','quote-pill',m.quote);
+    if(m.simReply)add(col,'div','sim-reply-tag','模拟自动回复 · 未发往真机');
   }
   draft.value=item.draft;
   $('#send').disabled=!draft.value.trim();
@@ -191,6 +193,48 @@ function renderClient(){
   if(!$('#drawer').hidden)renderDrawer();
 }
 
+function avatarIdForName(name,group){
+  if(name==='文件传输助手')return 8;
+  if(group)return (name.length%2===0)?4:6;
+  const known={'林晓':1,'陈屿':2,'小橘':3,'海边散步':5,'周一咖啡':7,'陌生访客':9};
+  if(name in known)return known[name];
+  let h=0;for(const ch of name)h=(h*31+ch.charCodeAt(0))%7;
+  return [1,2,3,5,7,9,1][h];
+}
+
+function syncMirror(snap){
+  if(!snap||!Array.isArray(snap.items))return;
+  if(Array.isArray(snap.contacts))whitelistNames=snap.contacts;
+  if(!snap.items.length){
+    state={active:0,items:[{name:'等待真机微信…',avatar:9,time:now(),unread:0,draft:'',group:false,pinned:false,muted:false,messages:[]}]};
+    renderClient();
+    return;
+  }
+  const items=snap.items.map(it=>({
+    name:it.name,
+    avatar:avatarIdForName(it.name,it.group),
+    time:it.time||now(),
+    unread:it.unread||0,
+    draft:'',
+    group:Boolean(it.group),
+    pinned:false,
+    muted:Boolean(it.group),
+    preview:it.preview||'',
+    messages:(it.messages||[]).map(m=>({
+      self:Boolean(m.self),
+      text:m.text||'',
+      kind:m.kind||'text',
+      sender:m.sender||'',
+      senderAvatar:m.sender?avatarIdForName(m.sender,false):2,
+      simReply:Boolean(m.simReply),
+      time:m.time||''
+    }))
+  }));
+  let activeIdx=items.findIndex(it=>it.name===snap.active);
+  if(activeIdx<0)activeIdx=0;
+  state={active:activeIdx,items};
+  renderClient();
+}
 function openChat(id){
   state.active=id;
   state.items[id].unread=0;

@@ -78,6 +78,8 @@ function command(cmd){
  case 'whitelist':
    if(Array.isArray(cmd.contacts)){whitelistNames=cmd.contacts;if(!$('#drawer').hidden)renderDrawer();}
    return true;
+ case 'mirror_sync':
+   syncMirror(cmd.state);return true;
  case 'audit':
    if(!running)return null;
    return {active:state.active,draft:draft.value,

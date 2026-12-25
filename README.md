@@ -2,7 +2,7 @@
 
 知回面向个人微信私聊。它复用 [WeChat Mac RPA](https://github.com/wq19901103wq/wechat-mac-rpa/tree/22ae61a) 的窗口识别、会话切换与文本发送模块，按联系人过滤新消息，结合对话记忆和本地资料生成回复。新入口是 `run_agent.py`，可独立使用，无需配置 Digital Human 实例。
 
-**先试双窗口**　安装依赖后，双击 [启动模拟微信.command](启动模拟微信.command) 离线体验，或配置 MiniMax 密钥后双击 [启动云端模拟微信.command](启动云端模拟微信.command)。模拟微信（1:1 复刻 Mac 微信 4.x 浅色/深色外观）和抓取控制台是两个独立的 Mac 窗口。按 ⌘3 只看聊天，按 ⌘2 调出控制台。在「知识库」页签点「测知识库」可复测 22 条示例知识库下的 **18 组共 30 轮**合成对话（覆盖多课程隔离、指代消解、否定前提、原文保真与反答非所问）。模拟器不接触真实微信。详细用法、各家模型配置和验证步骤见 [模拟器说明](docs/simulator.md)。交付目录包含 [云端逐轮问答](deliverables/kb-review.md)、[新版 1:1 聊天演示](deliverables/sim.mp4) 与 [浅色](deliverables/sim-window.png) / [深色](deliverables/sim-dark-window.png) 实测截图。
+**先试双窗口**　安装依赖后，双击 [启动模拟微信.command](启动模拟微信.command) 离线体验，或配置 MiniMax 密钥后双击 [启动云端模拟微信.command](启动云端模拟微信.command)。如需**真机镜像模拟（零风控）**——只读抓取真实 Mac 微信消息同步到 1:1 模拟微信中，并让 AI 自动回复仅落在模拟微信窗口（绝不操作或发送到真实微信），可双击 [启动真机镜像模拟.command](启动真机镜像模拟.command) 或运行 `.venv/bin/python run_agent.py mirror --windows --llm --provider minimax`。模拟微信（1:1 复刻 Mac 微信 4.x 浅色/深色外观）和抓取控制台是两个独立的 Mac 窗口。按 ⌘3 只看聊天，按 ⌘2 调出控制台。在「知识库」页签点「测知识库」可复测 22 条示例知识库下的 **18 组共 30 轮**合成对话（覆盖多课程隔离、指代消解、否定前提、原文保真与反答非所问）。详细用法、各家模型配置和验证步骤见 [模拟器说明](docs/simulator.md)。交付目录包含 [云端逐轮问答](deliverables/kb-review.md)、[新版 1:1 聊天演示](deliverables/sim.mp4) 与 [浅色](deliverables/sim-window.png) / [深色](deliverables/sim-dark-window.png) 实测截图。
 
 ## 1　安装与试用
 

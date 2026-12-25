@@ -11,7 +11,7 @@ from .settings import ROOT
 from .simulator import simulator_app
 
 
-def launch(verify=False, *, llm=False):
+def launch(verify=False, *, llm=False, mirror=None):
     source = ROOT / "scripts/simulator.swift"
     folder = ROOT / "data/bin"
     folder.mkdir(parents=True, exist_ok=True)
@@ -21,7 +21,11 @@ def launch(verify=False, *, llm=False):
         subprocess.run(["swiftc", "-swift-version", "5", str(source), "-o", str(app)], check=True)
     # Bind a new private port first so the native app cannot attach to a different server.
     config = uvicorn.Config(
-        simulator_app(llm=llm), ws="websockets-sansio", ws_max_size=524288, access_log=False, log_level="warning"
+        simulator_app(llm=llm, mirror=mirror),
+        ws="websockets-sansio",
+        ws_max_size=524288,
+        access_log=False,
+        log_level="warning",
     )
     server = uvicorn.Server(config)
     with socket.socket() as sock:

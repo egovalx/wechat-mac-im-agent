@@ -38,7 +38,7 @@ def test_local_settings_cannot_pick_up_desktop_environment(monkeypatch):
     monkeypatch.setenv("AGENT_CONTACTS", "非测试联系人")
     monkeypatch.setenv("AGENT_KNOWLEDGE", "/nonexistent")
     with TestClient(simulator_app(), base_url=HOST) as browser:
-        assert browser.get("/mode").json() == {"model": "offline", "cloud": False}
+        assert browser.get("/mode").json() == {"model": "offline", "cloud": False, "mirror": False}
         rows = browser.get("/knowledge").json()
         assert len(rows) >= 20 and all("title" in r and "answer" in r for r in rows)
         assert not Settings.load(demo=True, isolated=True).key
@@ -99,7 +99,7 @@ def test_cloud_requires_server_opt_in_and_transport_suite_stays_offline(monkeypa
     with TestClient(local, base_url=HOST) as browser:
         assert browser.get("/mode?llm=1").json()["cloud"] is False
     with TestClient(simulator_app(llm=True), base_url=HOST) as browser:
-        assert browser.get("/mode").json() == {"model": "test-model", "cloud": True}
+        assert browser.get("/mode").json() == {"model": "test-model", "cloud": True, "mirror": False}
         with browser.websocket_connect("ws://127.0.0.1/session?offline=1", headers=ORIGIN) as ws:
             for question in ["你好", "一节课多少钱"]:
                 ws.send_json({"action": "step"})

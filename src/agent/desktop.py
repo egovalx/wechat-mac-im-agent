@@ -147,7 +147,7 @@ def _record_non_whitelist(frame, contacts, store: WhitelistStore):
     for row in frame.chat_list_items:
         unread = str(row.unread_count)
         if row.nickname and row.nickname not in contacts and unread.isdecimal() and int(unread) > 0:
-            if store.note_candidate(row.nickname, row.last_message or f"{unread} 条未读"):
+            if store.note_candidate(row.nickname, row.last_message_preview or f"{unread} 条未读"):
                 print(
                     f'白名单外新未读「{row.nickname}」· 执行 run_agent.py allow "{row.nickname}" 或在管理台一键放行即可即时生效',
                     flush=True,
