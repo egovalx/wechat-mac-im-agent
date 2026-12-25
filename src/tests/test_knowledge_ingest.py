@@ -1,0 +1,154 @@
+"""Tests for text, TXT/Markdown, DOCX Word ingestion, cloud LLM structuring, and simulator hot-reload."""
+
+import base64
+import io
+import json
+import zipfile
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src.agent.engine import Agent, Event, LanguageModel, offline
+from src.agent.ingest import extract_docx_text, extract_file, merge_rows, structure_offline, structure_with_llm
+from src.agent.memory import Memory
+from src.agent.settings import Settings
+from src.agent.simulator import simulator_app
+
+HOST = "http://127.0.0.1"
+HEADERS = {"origin": HOST, "x-sim-control": "1"}
+
+
+def make_docx(paragraphs: list[str], table_rows: list[list[str]] = ()) -> bytes:
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    body_parts = []
+    for p in paragraphs:
+        body_parts.append(f"<w:p><w:r><w:t>{p}</w:t></w:r></w:p>")
+    if table_rows:
+        rows_xml = []
+        for row in table_rows:
+            cells_xml = "".join(f"<w:tc><w:p><w:r><w:t>{c}</w:t></w:r></w:p></w:tc>" for c in row)
+            rows_xml.append(f"<w:tr>{cells_xml}</w:tr>")
+        body_parts.append("<w:tbl>" + "".join(rows_xml) + "</w:tbl>")
+    xml = (
+        f'<?xml version="1.0" encoding="UTF-8"?>'
+        f'<w:document xmlns:w="{w}"><w:body>{"".join(body_parts)}</w:body></w:document>'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", xml.encode("utf-8"))
+    return buf.getvalue()
+
+
+def test_docx_extraction_paragraphs_and_tables():
+    raw = make_docx(
+        ["【无线网络】", "店内提供免费 WiFi，名称 QingHe-Studio，前台扫码连网。"],
+        table_rows=[["暑期夏令营", "每人 360 元", "含 3 件作品烧制"]],
+    )
+    text = extract_docx_text(raw)
+    assert "QingHe-Studio" in text
+    assert "暑期夏令营：每人 360 元，含 3 件作品烧制" in text
+
+    rows = structure_offline(text)
+    titles = [r["title"] for r in rows]
+    assert "无线网络" in titles and "暑期夏令营" in titles
+    camp = next(r for r in rows if r["title"] == "暑期夏令营")
+    assert camp["unit_price"] == 360
+
+
+def test_file_validation_and_encodings():
+    gbk_bytes = "【会员储值】充 1000 送 120，不限课程使用。".encode("gb18030")
+    text, direct = extract_file("notice.txt", gbk_bytes)
+    assert direct is None and "会员储值" in text
+
+    with pytest.raises(ValueError, match=r"\.docx"):
+        extract_file("old.doc", b"legacy")
+    with pytest.raises(ValueError, match="不是有效"):
+        extract_file("broken.docx", b"not-a-zip")
+    with pytest.raises(ValueError, match="暂不支持"):
+        extract_file("photo.png", b"png")
+
+
+def test_cloud_llm_structuring_with_higher_token_budget():
+    cfg = replace(Settings.load(demo=True, isolated=True), key="test", max_tokens=512)
+    model = LanguageModel(cfg)
+    model.client = Mock()
+    payload = json.dumps(
+        {
+            "rows": [
+                {
+                    "title": "企业发票说明",
+                    "question": "消费满多少可以开发票，需要提供什么信息？",
+                    "keywords": ["发票", "开票", "电子发票", "抬头"],
+                    "topic": ["发票", "开票"],
+                    "answer": "消费满 500 元可开具增值税电子普通发票，需提供抬头、税号和邮箱。",
+                    "verbatim": True,
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+    model.client.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=f"<think>整理</think>\n{payload}"))],
+        usage=SimpleNamespace(total_tokens=980),
+    )
+    rows = structure_with_llm("满500可以开发票，需要提供抬头税号邮箱", model, existing_titles={"课程费用"})
+    assert len(rows) == 1 and rows[0]["title"] == "企业发票说明" and rows[0]["verbatim"] is True
+    assert model.client.chat.completions.create.call_args.kwargs["max_tokens"] >= 4096
+
+
+def test_merge_rows_prunes_superseded_unavailable_and_enables_retrieval():
+    cfg = Settings.load(demo=True, isolated=True)
+    mem = Memory(":memory:")
+    agent = Agent(cfg, mem, offline)
+    # Before importing invoice policy, invoice is blocked as missing
+    assert agent.handle(Event("1", "林晓", "满 500 能开发票吗？"), demo=True).mode == "missing"
+
+    new_rows = structure_offline(
+        "【企业发票说明】体验课消费满 500 元可开具增值税电子普通发票，需要提供公司抬头、税号和接收邮箱。\n\n"
+        "【无线网络】店内提供免费 WiFi（无线网），名称为 QingHe-Studio，密码前台扫码获取。"
+    )
+    merged, stats = merge_rows(agent.rows, new_rows, mode="append")
+    assert stats["added"] == 2
+    agent.rows = merged
+
+    inv = agent.handle(Event("2", "林晓", "消费满 500 能开发票吗？"), demo=True)
+    assert inv.mode == "answer" and inv.sources == ["企业发票说明"] and "电子普通发票" in inv.reply
+
+    wifi = agent.handle(Event("3", "林晓", "店内无线网密码是多少？"), demo=True)
+    assert wifi.mode == "answer" and wifi.sources == ["无线网络"] and "QingHe-Studio" in wifi.reply
+    mem.db.close()
+
+
+def test_simulator_kb_upload_endpoints_and_csrf_guard():
+    raw_docx = make_docx(["【免费茶水】店内提供免费洛神花茶和温水，欢迎自取。"])
+    b64 = base64.b64encode(raw_docx).decode("ascii")
+
+    with TestClient(simulator_app(), base_url=HOST) as client:
+        # Mutating endpoints reject missing CSRF header / origin
+        assert client.post("/knowledge/parse", json={"text": "测试"}).status_code == 403
+        assert client.post("/knowledge/reset", json={}).status_code == 403
+
+        parsed = client.post(
+            "/knowledge/parse",
+            json={"filename": "faq.docx", "content_b64": b64, "use_llm": True},
+            headers=HEADERS,
+        )
+        assert parsed.status_code == 200
+        body = parsed.json()
+        assert body["engine"] == "offline" and body["source"] == "faq.docx"
+        assert body["rows"][0]["title"] == "免费茶水"
+
+        applied = client.post(
+            "/knowledge/apply",
+            json={"rows": body["rows"], "mode": "append"},
+            headers=HEADERS,
+        )
+        assert applied.status_code == 200 and applied.json()["added"] == 1
+        assert any(r["title"] == "免费茶水" for r in client.get("/knowledge").json())
+
+        reset = client.post("/knowledge/reset", json={}, headers=HEADERS)
+        assert reset.status_code == 200
+        assert not any(r["title"] == "免费茶水" for r in client.get("/knowledge").json())

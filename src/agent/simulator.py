@@ -1,12 +1,15 @@
 """Isolated WeChat test surface. All I/O terminates in the requesting browser tab."""
 
 import asyncio
+import base64
+import binascii
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from src.action.chat_list_clicker import ChatListClicker
@@ -14,13 +17,33 @@ from src.action.system_automation import SystemAutomation
 from src.models.base import ChatListItem, ChatMessage, PerceptionResult, Rect, SenderType
 
 from .engine import Agent, LanguageModel, ModelError, offline
+from .ingest import (
+    MAX_UPLOAD_BYTES,
+    extract_file,
+    merge_rows,
+    structure_offline,
+    structure_with_llm_with_usage,
+)
 from .knowledge import knowledge as load_knowledge
+from .knowledge import validate_rows
 from .memory import Memory
 from .monitor import Monitor
 from .sender import PrivateSender
 from .settings import Settings
 
 ASSETS = Path(__file__).with_name("sim")
+
+
+class ParseRequest(BaseModel):
+    text: str = Field(default="", max_length=65_000)
+    filename: str = Field(default="", max_length=256)
+    content_b64: str = Field(default="", max_length=7_200_000)
+    use_llm: bool = True
+
+
+class ApplyRequest(BaseModel):
+    rows: list[dict]
+    mode: str = "append"
 
 
 class TabControls(SystemAutomation):
@@ -110,18 +133,24 @@ def visible_frame(data):
 
 
 class TabSession:
-    def __init__(self, request, model=None):
+    def __init__(self, request, model=None, *, rows=None):
         self.request = request
         self.memory = Memory(":memory:")
         # Never inherit desktop contacts, private knowledge paths or permission settings.
         cfg = replace(Settings.load(demo=True, isolated=True), allow_send=True)
         self.controls = TabControls(request)
+        agent = Agent(cfg, self.memory, model or offline)
+        if rows is not None:
+            agent.rows = [dict(r) for r in rows]
         self.monitor = Monitor(
-            Agent(cfg, self.memory, model or offline),
+            agent,
             sender=TabSender(self.controls),
             refresh=lambda: self.read("recheck"),
             switch=self.switch,
         )
+
+    def set_rows(self, rows):
+        self.monitor.agent.rows = [dict(r) for r in rows]
 
     def switch(self, frame, row):
         return ChatListClicker(frame.window_rect, frame.scale_factor, automation=self.controls).click_item(row)
@@ -141,11 +170,26 @@ class TabSession:
 def simulator_app(*, llm=False):
     # Only the local process owner can opt in. The page cannot enable cloud access on its own.
     model = LanguageModel(Settings.load(demo=True)) if llm else None
+    default_cfg = Settings.load(demo=True, isolated=True)
+    default_rows = load_knowledge(default_cfg.knowledge)
+    active_rows: list[dict] = [dict(r) for r in default_rows]
+    live_sessions: set[TabSession] = set()
+
+    def broadcast_rows():
+        snapshot = [dict(r) for r in active_rows]
+        for tab in list(live_sessions):
+            tab.set_rows(snapshot)
+
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.middleware("http")
-    async def protect(request, call_next):
+    async def protect(request: Request, call_next):
+        if request.method not in ("GET", "HEAD", "OPTIONS") and (
+            request.headers.get("x-sim-control") != "1"
+            or request.headers.get("origin") != "http://" + request.headers.get("host", "")
+        ):
+            return JSONResponse({"detail": "请从本机抓取控制台操作"}, status_code=403)
         res = await call_next(request)
         res.headers["Content-Security-Policy"] = (
             "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; "
@@ -168,17 +212,70 @@ def simulator_app(*, llm=False):
 
     @app.get("/knowledge")
     def kb_rows():
-        cfg = Settings.load(demo=True, isolated=True)
-        return [
-            {
-                "title": row["title"],
-                "question": row.get("question", ""),
-                "answer": row["answer"],
-                "unit_price": row.get("unit_price"),
-                "verbatim": bool(row.get("verbatim", False)),
-            }
-            for row in load_knowledge(cfg.knowledge)
-        ]
+        return [dict(r) for r in active_rows]
+
+    @app.post("/knowledge/parse")
+    async def kb_parse(req: ParseRequest):
+        source = "粘贴文本"
+        direct_rows = None
+        text = req.text
+        if req.content_b64:
+            if len(req.content_b64) > int(MAX_UPLOAD_BYTES * 1.4):
+                raise HTTPException(400, "上传文件超过 5 MB 大小限制")
+            try:
+                raw = base64.b64decode(req.content_b64, validate=True)
+            except (binascii.Error, ValueError):
+                raise HTTPException(400, "文件内容编码无效") from None
+            source = Path(req.filename or "upload.txt").name
+            try:
+                text, direct_rows = extract_file(source, raw)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from None
+        elif not text.strip():
+            raise HTTPException(400, "请先粘贴文字或上传 .docx / .txt / .md / .json 文件")
+
+        if direct_rows is not None:
+            return {"rows": direct_rows, "source": source, "raw_chars": len(text), "engine": "json", "calls": 0, "tokens": 0}
+
+        existing = {r["title"] for r in active_rows}
+        use_cloud = bool(model and req.use_llm)
+        try:
+            if use_cloud:
+                rows, calls, tokens = await asyncio.to_thread(
+                    structure_with_llm_with_usage, text, model, existing_titles=existing
+                )
+                return {
+                    "rows": rows,
+                    "source": source,
+                    "raw_chars": len(text),
+                    "engine": model.cfg.model,
+                    "calls": calls,
+                    "tokens": tokens,
+                }
+            rows = structure_offline(text, existing_titles=existing)
+            return {"rows": rows, "source": source, "raw_chars": len(text), "engine": "offline", "calls": 0, "tokens": 0}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        except ModelError as exc:
+            raise HTTPException(502, str(exc)) from None
+
+    @app.post("/knowledge/apply")
+    def kb_apply(req: ApplyRequest):
+        nonlocal active_rows
+        try:
+            merged, stats = merge_rows(active_rows, req.rows, mode=req.mode)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        active_rows = merged
+        broadcast_rows()
+        return {"ok": True, **stats, "rows": [dict(r) for r in active_rows]}
+
+    @app.post("/knowledge/reset")
+    def kb_reset():
+        nonlocal active_rows
+        active_rows = [dict(r) for r in default_rows]
+        broadcast_rows()
+        return {"ok": True, "total": len(active_rows), "rows": [dict(r) for r in active_rows]}
 
     pairs: dict[tuple[str, str], WebSocket] = {}
 
@@ -241,13 +338,16 @@ def simulator_app(*, llm=False):
             return future.result(timeout=14)
 
         generator = None if ws.query_params.get("offline") == "1" else model
-        tab = TabSession(request, generator)
+        tab = TabSession(request, generator, rows=active_rows)
+        live_sessions.add(tab)
         try:
             while True:
                 cmd = await ws.receive_json()
                 if cmd == {"action": "reset"}:
+                    live_sessions.discard(tab)
                     tab.close()
-                    tab = TabSession(request, generator)
+                    tab = TabSession(request, generator, rows=active_rows)
+                    live_sessions.add(tab)
                 elif cmd != {"action": "step"}:
                     await ws.close(code=1008)
                     break
@@ -262,6 +362,7 @@ def simulator_app(*, llm=False):
         except (TimeoutError, ValueError, KeyError, TypeError, AttributeError):
             await ws.close(code=1008)
         finally:
+            live_sessions.discard(tab)
             tab.close()
 
     app.mount("/sim", StaticFiles(directory=ASSETS), name="sim")

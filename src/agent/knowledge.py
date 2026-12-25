@@ -12,8 +12,7 @@ def compact(text):
     return re.sub(r"[\s\u200b-\u200d\ufeff]", "", unicodedata.normalize("NFKC", text)).casefold()
 
 
-def knowledge(path: Path | None):
-    rows = json.loads(path.read_text("utf-8")) if path else []
+def validate_rows(rows):
     if not isinstance(rows, list) or not all(
         isinstance(row, dict)
         and isinstance(row.get("keywords"), list)
@@ -41,6 +40,11 @@ def knowledge(path: Path | None):
     if len(titles) != len(rows) or any("duration" in r and r["duration"] not in titles for r in rows):
         raise ValueError("知识库标题须唯一，duration 须引用已有标题")
     return rows
+
+
+def knowledge(path: Path | None):
+    rows = json.loads(path.read_text("utf-8")) if path else []
+    return validate_rows(rows)
 
 
 @dataclass(frozen=True)
@@ -163,10 +167,9 @@ def local_plan(rows, query, history):
             return found
         return fallback
 
-    if OUT_OF_SCOPE_RE.search(query):
-        return Plan(query, mode="missing")
-
     hits, topics = search(query)
+    if not hits and OUT_OF_SCOPE_RE.search(query):
+        return Plan(query, mode="missing")
     explicit_specific = [t for t in specific_prices if t in hits or t in topics]
     explicit_default_course = bool(re.search("手捏", query))
     recent_items = recent()

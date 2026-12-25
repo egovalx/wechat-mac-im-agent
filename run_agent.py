@@ -49,6 +49,12 @@ def main():
     live.add_argument("--once", action="store_true", help="仅检查首帧识别，不切换或回复")
     forget = commands.add_parser("forget", help="清除指定私聊在本助手中的本地记忆")
     forget.add_argument("name")
+    imp = commands.add_parser("import", help="将 .docx / .txt / .md 文档整理为标准知识库 JSON")
+    imp.add_argument("files", nargs="+", help="要导入的文档路径（支持 .docx / .txt / .md / .json）")
+    imp.add_argument("--out", default="private/knowledge.json", help="输出知识库 JSON 路径")
+    imp.add_argument("--replace", action="store_true", help="覆盖目标文件，默认追加合并")
+    imp.add_argument("--llm", action="store_true", help="使用云端大模型智能拆解为标准知识条目")
+    imp.add_argument("--provider", choices=[*PROVIDERS, "custom"], help="选择云端供应商，需配合 --llm")
     args = parser.parse_args()
     if getattr(args, "provider", None):
         if not args.llm:
@@ -94,6 +100,45 @@ def main():
                 demo(agent, llm)
         finally:
             agent.memory.db.close()
+    elif args.command == "import":
+        import json
+        from pathlib import Path
+
+        from src.agent.ingest import extract_file, merge_rows, structure_offline, structure_with_llm
+        from src.agent.knowledge import knowledge as load_knowledge
+
+        out_path = Path(args.out)
+        if not out_path.is_absolute():
+            out_path = ROOT / out_path
+        current = [] if args.replace or not out_path.exists() else load_knowledge(out_path)
+        model = LanguageModel(cfg) if args.llm else None
+        existing = {r["title"] for r in current}
+        collected = []
+        for raw_file in args.files:
+            src = Path(raw_file).expanduser()
+            if not src.exists():
+                raise ValueError(f"找不到文件：{src}")
+            text, direct = extract_file(src.name, src.read_bytes())
+            parsed = (
+                direct
+                if direct is not None
+                else (
+                    structure_with_llm(text, model, existing_titles=existing)
+                    if model
+                    else structure_offline(text, existing_titles=existing)
+                )
+            )
+            for row in parsed:
+                existing.add(row["title"])
+                collected.append(row)
+            print(f"已解析 {src.name}：{len(parsed)} 条", flush=True)
+        merged, stats = merge_rows(current, collected, mode="replace" if args.replace else "append")
+        out_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        out_path.write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(
+            f"已写入 {out_path}（新增 {stats['added']} 条，更新 {stats['updated']} 条，共 {stats['total']} 条）。",
+            flush=True,
+        )
     elif args.command == "forget":
         import fcntl
 

@@ -298,24 +298,258 @@ function pair(){
 }
 $('#theme').onclick=async()=>{$('#theme i').innerHTML=icon(await invoke({op:'theme'})?'sun':'moon');};
 $('#open').onclick=()=>window.open('/?room='+encodeURIComponent(room),'wechat-sandbox-'+room,'popup,width=1000,height=750');
-let kbCache=null;
-$('#closeKb').onclick=()=>$('#kbDialog').close();
-$('#viewKb').onclick=async()=>{
-  if(!kbCache){
-    try{kbCache=await fetch('/knowledge').then(r=>r.json());}
-    catch{log('异常','读取知识库条目失败','red');return;}
+
+/* ==================== Knowledge Upload & Management UI ==================== */
+let kbRows=[],previewRows=[],selectedFile=null,editingIndex=-1;
+const kbHeaders={'Content-Type':'application/json','X-Sim-Control':'1'};
+async function kbApi(path,body){
+  const res=await fetch(path,body?{method:'POST',headers:kbHeaders,body:JSON.stringify(body)}:{});
+  const data=await res.json().catch(()=>({}));
+  if(!res.ok)throw Error(data.detail||'操作失败');
+  return data;
+}
+function showKbNotice(text,kind=''){
+  const box=$('#kbNotice');
+  if(!text){box.hidden=true;return;}
+  box.textContent=text;
+  box.className='kb-notice'+(kind?' '+kind:'');
+  box.hidden=false;
+}
+function switchKbModalTab(browse){
+  $('#kbPaneImport').hidden=browse;
+  $('#kbPaneBrowse').hidden=!browse;
+  $('#kbTabImport').classList.toggle('selected',!browse);
+  $('#kbTabBrowse').classList.toggle('selected',browse);
+  if(browse)renderKbBrowse();
+}
+function syncKbBadges(){
+  $('#kbTotalBadge').textContent=String(kbRows.length);
+  $('#kbDialogTitle').textContent='知识库导入与管理';
+  const pill=$('#kbEngineBadge');
+  if(mode?.cloud){
+    pill.textContent='云端智能整理 · '+mode.model;
+    pill.className='kb-engine-pill';
+    $('#kbUseLlm').disabled=false;
+    $('#kbLlmText').textContent='使用云端大模型智能整理（'+mode.model+'）';
+  }else{
+    pill.textContent='当前离线 · 本地规则拆分';
+    pill.className='kb-engine-pill offline';
+    $('#kbUseLlm').checked=false;
+    $('#kbUseLlm').disabled=true;
+    $('#kbLlmText').textContent='当前为离线模拟（本地规则拆分；启动云端模拟微信即可用大模型智能整理）';
   }
-  $('#kbDialogTitle').textContent='示例知识库 · 青禾陶艺（'+kbCache.length+' 条）';
+}
+function buildRowEditor(row,onSave,onCancel,saveLabel='保存'){
+  const card=document.createElement('div');card.className='kb-edit-card';
+  const grid=add(card,'div','kb-edit-grid');
+  const titleL=add(grid,'label','','标题（唯一）');
+  const titleIn=add(titleL,'input');titleIn.type='text';titleIn.value=row.title||'';
+  const priceL=add(grid,'label','','单价（元，选填）');
+  const priceIn=add(priceL,'input');priceIn.type='number';priceIn.min='1';priceIn.value=row.unit_price||'';
+  const qL=add(card,'label','','标准问句（供云端检索区分场景）');
+  const qIn=add(qL,'input');qIn.type='text';qIn.value=row.question||'';
+  const kwL=add(card,'label','','关键词（中文逗号或英文逗号分隔）');
+  const kwIn=add(kwL,'input');kwIn.type='text';kwIn.value=(row.keywords||[]).join('，');
+  const aL=add(card,'label','','标准回复内容');
+  const aIn=add(aL,'textarea');aIn.value=row.answer||'';
+  const foot=add(card,'div','kb-edit-foot');
+  const verbL=add(foot,'label','kb-check');
+  const verbIn=add(verbL,'input');verbIn.type='checkbox';verbIn.checked=Boolean(row.verbatim);
+  add(verbL,'span','','严格保留原文（不让模型改写条款）');
+  const btns=add(foot,'div','kb-edit-btns');
+  if(onCancel){const cBtn=add(btns,'button','','取消');cBtn.type='button';cBtn.onclick=onCancel;}
+  const sBtn=add(btns,'button','primary',saveLabel);sBtn.type='button';
+  sBtn.onclick=()=>{
+    const next={...row,
+      title:titleIn.value.trim(),
+      question:qIn.value.trim(),
+      keywords:kwIn.value.split(/[,，、\n]/).map(s=>s.trim()).filter(Boolean),
+      answer:aIn.value.trim()
+    };
+    const p=Number(priceIn.value);
+    if(Number.isInteger(p)&&p>0)next.unit_price=p;else delete next.unit_price;
+    if(verbIn.checked)next.verbatim=true;else delete next.verbatim;
+    onSave(next);
+  };
+  return card;
+}
+function renderPreview(){
+  const wrap=$('#kbPreviewWrap'),list=$('#kbPreviewList');
+  list.replaceChildren();
+  wrap.hidden=!previewRows.length;
+  if(!previewRows.length)return;
+  previewRows.forEach((row,idx)=>{
+    const card=add(list,'div','kb-edit-card');
+    const head=add(card,'div','kb-head');
+    add(head,'strong','','#'+String(idx+1).padStart(2,'0')+' 预览条目');
+    const acts=add(head,'div','kb-head-actions');
+    const del=add(acts,'button','danger','移除');del.type='button';
+    del.onclick=()=>{previewRows.splice(idx,1);renderPreview();};
+
+    const grid=add(card,'div','kb-edit-grid');
+    const tL=add(grid,'label','','标题');
+    const tIn=add(tL,'input');tIn.type='text';tIn.value=row.title||'';tIn.oninput=()=>{row.title=tIn.value.trim();};
+    const pL=add(grid,'label','','单价（选填）');
+    const pIn=add(pL,'input');pIn.type='number';pIn.min='1';pIn.value=row.unit_price||'';
+    pIn.oninput=()=>{const n=Number(pIn.value);if(Number.isInteger(n)&&n>0)row.unit_price=n;else delete row.unit_price;};
+    const qL=add(card,'label','','标准问句');
+    const qIn=add(qL,'input');qIn.type='text';qIn.value=row.question||'';qIn.oninput=()=>{row.question=qIn.value.trim();};
+    const kL=add(card,'label','','关键词');
+    const kIn=add(kL,'input');kIn.type='text';kIn.value=(row.keywords||[]).join('，');
+    kIn.oninput=()=>{row.keywords=kIn.value.split(/[,，、\n]/).map(s=>s.trim()).filter(Boolean);};
+    const aL=add(card,'label','','回复内容');
+    const aIn=add(aL,'textarea');aIn.value=row.answer||'';aIn.oninput=()=>{row.answer=aIn.value.trim();};
+    const vL=add(card,'label','kb-check');
+    const vIn=add(vL,'input');vIn.type='checkbox';vIn.checked=Boolean(row.verbatim);
+    vIn.onchange=()=>{if(vIn.checked)row.verbatim=true;else delete row.verbatim;};
+    add(vL,'span','','保留原文');
+  });
+}
+function renderKbBrowse(){
   const box=$('#kbDialogBody');box.replaceChildren();
-  kbCache.forEach((row,i)=>{
+  const q=($('#kbSearch').value||'').trim().toLowerCase();
+  kbRows.forEach((row,idx)=>{
+    const hay=[row.title,row.question||'',(row.keywords||[]).join(' '),row.answer].join(' ').toLowerCase();
+    if(q&&!hay.includes(q))return;
+    if(editingIndex===idx){
+      box.append(buildRowEditor(row,async updated=>{
+        const next=kbRows.map((r,i)=>i===idx?updated:r);
+        try{
+          const res=await kbApi('/knowledge/apply',{rows:next,mode:'replace'});
+          kbRows=res.rows;editingIndex=-1;syncKbBadges();renderKbBrowse();
+          log('知识库','已更新条目「'+updated.title+'」并热生效');
+        }catch(err){alert(err.message);}
+      },()=>{editingIndex=-1;renderKbBrowse();},'保存并生效'));
+      return;
+    }
     const item=add(box,'div','kb-item');
     const head=add(item,'div','kb-head');
-    add(head,'strong','',String(i+1).padStart(2,'0')+'  '+row.title);
+    add(head,'strong','',String(idx+1).padStart(2,'0')+'  '+row.title);
     if(row.unit_price)add(head,'span','kb-tag','单价 '+row.unit_price+' 元');
     if(row.verbatim)add(head,'span','kb-tag','保留原文');
+    const acts=add(head,'div','kb-head-actions');
+    const editBtn=add(acts,'button','','编辑');editBtn.type='button';
+    editBtn.onclick=()=>{editingIndex=idx;renderKbBrowse();};
+    const delBtn=add(acts,'button','danger','删除');delBtn.type='button';
+    delBtn.onclick=async()=>{
+      const next=kbRows.filter((_,i)=>i!==idx);
+      try{
+        const res=await kbApi('/knowledge/apply',{rows:next,mode:'replace'});
+        kbRows=res.rows;syncKbBadges();renderKbBrowse();
+        log('知识库','已删除「'+row.title+'」，剩余 '+kbRows.length+' 条');
+      }catch(err){alert(err.message);}
+    };
     if(row.question)add(item,'div','kb-q','标准问：'+row.question);
+    if(row.keywords?.length)add(item,'div','kb-kw','关键词：'+row.keywords.slice(0,8).join('、'));
     add(item,'div','kb-a',row.answer);
   });
+  if(!box.children.length)add(box,'div','stamp','没有匹配的知识条目');
+}
+function pickFile(file){
+  if(!file)return;
+  if(file.size>5*1024*1024){showKbNotice('文件超过 5 MB 限制，请拆分后再上传','err');return;}
+  selectedFile=file;
+  const kb=Math.max(1,Math.round(file.size/1024));
+  $('#kbFileName').textContent='已选择文件：'+file.name+'（'+kb+' KB）';
+  $('#kbFileBadge').hidden=false;
+  showKbNotice('');
+}
+function fileToBase64(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>{
+      const raw=String(reader.result||'');
+      const idx=raw.indexOf(',');
+      resolve(idx>=0?raw.slice(idx+1):raw);
+    };
+    reader.onerror=()=>reject(Error('读取本地文件失败'));
+    reader.readAsDataURL(file);
+  });
+}
+$('#closeKb').onclick=()=>$('#kbDialog').close();
+$('#kbTabImport').onclick=()=>switchKbModalTab(false);
+$('#kbTabBrowse').onclick=()=>switchKbModalTab(true);
+$('#kbSearch').oninput=renderKbBrowse;
+$('#kbDrop').onclick=()=>$('#kbFileInput').click();
+$('#kbDrop').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('#kbFileInput').click();}};
+$('#kbDrop').ondragover=e=>{e.preventDefault();$('#kbDrop').classList.add('over');};
+$('#kbDrop').ondragleave=()=>$('#kbDrop').classList.remove('over');
+$('#kbDrop').ondrop=e=>{e.preventDefault();$('#kbDrop').classList.remove('over');pickFile(e.dataTransfer?.files?.[0]);};
+$('#kbFileInput').onchange=e=>pickFile(e.target.files?.[0]);
+$('#kbFileClear').onclick=()=>{selectedFile=null;$('#kbFileInput').value='';$('#kbFileBadge').hidden=true;};
+$('#kbFillSample').onclick=()=>{
+  $('#kbPaste').value='【无线网络】店内提供免费 WiFi，名称为 QingHe-Studio，密码请到前台扫码获取。\n\n【企业发票说明】体验课消费满 500 元可开具增值税电子普通发票，需要提供公司抬头、税号和接收邮箱，开票后 3 个工作日内发送。\n\n【暑期陶艺夏令营】7 月至 8 月每周二、周四上午 9:30 开班，适合 8 到 14 岁学生，每人 360 元，含 3 件作品烧制。';
+  showKbNotice('');
+};
+$('#kbParseBtn').onclick=async()=>{
+  const btn=$('#kbParseBtn');
+  const paste=$('#kbPaste').value.trim();
+  if(!selectedFile&&!paste){showKbNotice('请先上传 .docx / .txt / .md / .json 文件，或在下方粘贴一段文字','warn');return;}
+  btn.disabled=true;
+  const oldLabel=btn.lastChild.textContent;
+  btn.lastChild.textContent=mode?.cloud&&$('#kbUseLlm').checked?'云端大模型整理中…':'正在解析…';
+  showKbNotice('');
+  try{
+    const payload={use_llm:Boolean(mode?.cloud&&$('#kbUseLlm').checked)};
+    if(selectedFile){
+      payload.filename=selectedFile.name;
+      payload.content_b64=await fileToBase64(selectedFile);
+    }else{
+      payload.text=paste;
+    }
+    const res=await kbApi('/knowledge/parse',payload);
+    previewRows=res.rows;
+    const detail=res.calls?' · '+res.engine+' · '+res.calls+' 次请求 · '+res.tokens+' tokens':' · '+res.engine;
+    $('#kbPreviewMeta').textContent='已解析 '+previewRows.length+' 条（来源：'+res.source+detail+'），可直接微调后导入';
+    renderPreview();
+    showKbNotice('解析成功！确认下方条目无误后点击「追加」或「替换」即可热更新生效。');
+  }catch(err){showKbNotice(err.message,'err');}
+  finally{btn.disabled=false;btn.lastChild.textContent=oldLabel;}
+};
+$('#kbClearPreview').onclick=()=>{previewRows=[];renderPreview();showKbNotice('');};
+async function applyPreview(applyMode){
+  if(!previewRows.length)return;
+  try{
+    const res=await kbApi('/knowledge/apply',{rows:previewRows,mode:applyMode});
+    kbRows=res.rows;previewRows=[];renderPreview();syncKbBadges();
+    const summary=applyMode==='replace'
+      ?'已替换知识库，共 '+res.total+' 条并热更新生效！现在就可以回到「模拟来信」测试。'
+      :'已追加 '+res.added+' 条（更新 '+res.updated+' 条），当前共 '+res.total+' 条并热更新生效！';
+    showKbNotice(summary);
+    log('知识库',summary);
+  }catch(err){showKbNotice(err.message,'err');}
+}
+$('#kbApplyAppend').onclick=()=>applyPreview('append');
+$('#kbApplyReplace').onclick=()=>applyPreview('replace');
+$('#kbAddManual').onclick=()=>{
+  const host=$('#kbManualForm');host.replaceChildren();host.hidden=false;
+  host.append(buildRowEditor({title:'',question:'',keywords:[],answer:''},async created=>{
+    try{
+      const res=await kbApi('/knowledge/apply',{rows:[created],mode:'append'});
+      kbRows=res.rows;host.hidden=true;syncKbBadges();renderKbBrowse();
+      log('知识库','已新增条目「'+created.title+'」并热生效');
+    }catch(err){alert(err.message);}
+  },()=>{host.hidden=true;},'新增并生效'));
+};
+$('#kbExport').onclick=()=>{
+  const link=document.createElement('a');
+  link.download='knowledge.json';
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(kbRows,null,2)+'\n'],{type:'application/json'}));
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+$('#kbResetBtn').onclick=async()=>{
+  try{
+    const res=await kbApi('/knowledge/reset',{});
+    kbRows=res.rows;editingIndex=-1;syncKbBadges();renderKbBrowse();
+    log('知识库','已恢复默认示例知识库（'+kbRows.length+' 条）');
+  }catch(err){alert(err.message);}
+};
+$('#viewKb').onclick=async()=>{
+  try{kbRows=await kbApi('/knowledge');}
+  catch{log('异常','读取知识库条目失败','red');return;}
+  syncKbBadges();showKbNotice('');editingIndex=-1;$('#kbManualForm').hidden=true;
+  switchKbModalTab(false);
   $('#kbDialog').showModal();
 };
 showCases();lock();

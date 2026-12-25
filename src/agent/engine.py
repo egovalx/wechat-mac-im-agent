@@ -79,15 +79,21 @@ class LanguageModel:
                 idx = candidate.find("{", idx + 1)
         raise json.JSONDecodeError("no valid JSON object found", cleaned, 0)
 
-    def _json(self, prompt, payload):
+    def _json(self, prompt, payload, *, max_tokens=None):
         try:
+            options = chat_options(self.cfg)
+            if max_tokens is not None:
+                if "max_completion_tokens" in options:
+                    options["max_completion_tokens"] = max(options["max_completion_tokens"], max_tokens)
+                else:
+                    options["max_tokens"] = max(options.get("max_tokens", 0), max_tokens)
             response = self.client.chat.completions.create(
                 model=self.cfg.model,
                 messages=[
                     {"role": "system", "content": prompt},
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
                 ],
-                **chat_options(self.cfg),
+                **options,
             )
             self.usage.calls = getattr(self.usage, "calls", 0) + 1
             self.usage.tokens = getattr(self.usage, "tokens", 0) + (

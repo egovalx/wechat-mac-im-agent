@@ -109,7 +109,7 @@ final class Windows: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDo
     func download(_ download:WKDownload,decideDestinationUsing response:URLResponse,
                   suggestedFilename:String,completionHandler:@escaping (URL?)->Void){
         let panel=NSSavePanel()
-        panel.nameFieldStringValue="wechat-simulator.json"
+        panel.nameFieldStringValue=suggestedFilename.isEmpty ? "wechat-simulator.json" : suggestedFilename
         panel.begin { result in completionHandler(result == .OK ? panel.url : nil) }
     }
 }
