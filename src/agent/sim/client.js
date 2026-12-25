@@ -16,7 +16,7 @@ function snapshot(){
  });
  const messages=[...thread.children].filter(row=>row.classList.contains('message')&&visible(row,thread)).map(row=>{
    const m=row.querySelector('.bubble');
-   return {self:row.classList.contains('mine'),text:m.textContent,kind:m.dataset.kind};
+   return {self:row.classList.contains('mine'),text:m.dataset.text??m.textContent,kind:m.dataset.kind};
  });
  const name=$('#title').textContent;
  return {name,bounds,scale,rows,messages,group:/[(（]\d+[)）]$/.test(name)};
@@ -57,7 +57,7 @@ for(const kind of ['pointerdown','click','keydown','beforeinput','wheel']){
 }
 function restore(){
  if(!saved)return;
- state=saved.state;$('#filter').value=saved.filter;renderClient();
+ state=saved.state;$('#filter').value=saved.filter;$('#clearFilter').hidden=!saved.filter;renderClient();
  thread.scrollTop=saved.scroll;$('#rows').scrollTop=saved.top;
  saved=null;running=false;fault='';
 }
@@ -65,7 +65,7 @@ function command(cmd){
  switch(cmd.op){
  case 'save':
    if(!saved)saved={state,filter:$('#filter').value,scroll:thread.scrollTop,top:$('#rows').scrollTop};
-   running=true;$('#popup').close();return true;
+   running=true;$('#popup').close();$('#drawer').hidden=true;closePopovers();return true;
  case 'restore':restore();return true;
  case 'reset':fault='';resetClient();$('#rows').scrollTop=0;return true;
  case 'theme':return area.classList.toggle('dark');
@@ -78,7 +78,7 @@ function command(cmd){
  case 'audit':
    if(!running)return null;
    return {active:state.active,draft:draft.value,
-     items:state.items.map(item=>({unread:item.unread,own:item.messages.filter(m=>m.self).map(m=>m.text)}))};
+     items:state.items.map(item=>({unread:item.unread,own:item.messages.filter(m=>m.self&&!m.recalled).map(m=>m.text)}))};
  default:return operate(cmd);
  }
 }

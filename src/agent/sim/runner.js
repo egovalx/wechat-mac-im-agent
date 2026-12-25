@@ -100,7 +100,16 @@ $('#compose').onsubmit=async e=>{
  await push(id,text,false,kind);log('来信',seeds[id][0]+' · '+text.slice(0,35));
  if($('#auto').checked)tick(true);
 };
-for(const [label,value] of [['问价格','那多少钱呢？'],['算总价','那我们俩呢？'],['取作品','做好的杯子多久能拿？'],['追问','它可以寄给我吗？']]){
+for(const [label,value] of [
+  ['问价格','那多少钱呢？'],
+  ['算总价','那我们俩呢？'],
+  ['拉坯课','拉坯体验课多少钱？'],
+  ['营业时间','你们周几休息，几点关门？'],
+  ['带宠物','店里可以带宠物和奶茶吗？'],
+  ['停车位','停车位在哪？'],
+  ['问打折','两位能打折吗？'],
+  ['问余位','这周六还剩几个名额？']
+]){
  const btn=add($('#examples'),'button','',label);btn.type='button';
  btn.onclick=()=>{$('#incoming').value=value;lock();};
 }
@@ -289,6 +298,26 @@ function pair(){
 }
 $('#theme').onclick=async()=>{$('#theme i').innerHTML=icon(await invoke({op:'theme'})?'sun':'moon');};
 $('#open').onclick=()=>window.open('/?room='+encodeURIComponent(room),'wechat-sandbox-'+room,'popup,width=1000,height=750');
+let kbCache=null;
+$('#closeKb').onclick=()=>$('#kbDialog').close();
+$('#viewKb').onclick=async()=>{
+  if(!kbCache){
+    try{kbCache=await fetch('/knowledge').then(r=>r.json());}
+    catch{log('异常','读取知识库条目失败','red');return;}
+  }
+  $('#kbDialogTitle').textContent='示例知识库 · 青禾陶艺（'+kbCache.length+' 条）';
+  const box=$('#kbDialogBody');box.replaceChildren();
+  kbCache.forEach((row,i)=>{
+    const item=add(box,'div','kb-item');
+    const head=add(item,'div','kb-head');
+    add(head,'strong','',String(i+1).padStart(2,'0')+'  '+row.title);
+    if(row.unit_price)add(head,'span','kb-tag','单价 '+row.unit_price+' 元');
+    if(row.verbatim)add(head,'span','kb-tag','保留原文');
+    if(row.question)add(item,'div','kb-q','标准问：'+row.question);
+    add(item,'div','kb-a',row.answer);
+  });
+  $('#kbDialog').showModal();
+};
 showCases();lock();
 fetch('/mode').then(r=>r.json()).then(config=>{
  mode=config;
