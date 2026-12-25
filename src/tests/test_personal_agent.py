@@ -119,9 +119,14 @@ def test_llm_io_and_failure_is_closed(agent, cfg):
     model = LanguageModel(cfg)
     model.client = Mock()
     create = model.client.chat.completions.create
-    create.return_value = response('{"intent":"课程咨询","reply":"每人 168 元。"}')
+    create.side_effect = [
+        response('{"query":"课程费用多少？","titles":["课程费用"],"mode":"answer"}'),
+        response('{"intent":"课程咨询","reply":"每人 168 元。"}'),
+    ]
     agent.generate = model
     decision = agent.handle(Event("1", A, "课程费用如何？"))
+    assert create.call_count == 2
+    create.side_effect = None
     req = create.call_args.kwargs
     assert decision.intent == "课程咨询" and req["max_tokens"] == cfg.max_tokens
     assert "168" in json.loads(req["messages"][1]["content"])["资料"]["课程费用"]
@@ -130,7 +135,10 @@ def test_llm_io_and_failure_is_closed(agent, cfg):
         with pytest.raises(ModelError):
             agent.handle(Event("2", A, "你好"))
         assert not agent.memory.seen(A, "2")
-    create.return_value = response('{"intent":"请本人处理","reply":""}')
+    create.side_effect = [
+        response('{"query":"收到吗","titles":[],"mode":"chat"}'),
+        response('{"intent":"请本人处理","reply":""}'),
+    ]
     assert agent.handle(Event("2", A, "收到吗")).status == "review"
 
 

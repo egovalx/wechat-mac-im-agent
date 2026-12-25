@@ -1,0 +1,186 @@
+"""Offline fixtures for provider isolation, structured retrieval, and unsupported claims."""
+
+import json
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from src.agent.engine import Agent, Event, LanguageModel, ModelError, offline
+from src.agent.knowledge import count, knowledge, measurements
+from src.agent.memory import Memory
+from src.agent.providers import PROVIDERS, chat_options, select_provider
+from src.agent.settings import Settings
+
+
+@pytest.fixture
+def agent():
+    settings = replace(Settings.load(demo=True, isolated=True), key="test")
+    memory = Memory(":memory:")
+    yield Agent(settings, memory, offline)
+    memory.db.close()
+
+
+def ask(agent, text, who="林晓"):
+    event = Event(str(agent.memory.db.total_changes), who, text)
+    return agent.handle(event, demo=True)
+
+
+@pytest.mark.parametrize("name", list(PROVIDERS))
+def test_providers_have_distinct_keys_and_generation_settings(name):
+    spec = PROVIDERS[name]
+    params = {
+        "AGENT_PROVIDER": name,
+        "AGENT_BASE_URL": "https://outside.invalid",
+        "AGENT_API_KEY": "unrelated",
+        "AGENT_MODEL": "other",
+        spec.key_names[-1]: "own",
+    }
+    assert select_provider(params) == (name, spec.endpoint, spec.model, "own", spec.tokens)
+    del params[spec.key_names[-1]]
+    assert not select_provider(params)[3]
+    options = chat_options(SimpleNamespace(provider=name, model=spec.model, max_tokens=spec.tokens))
+    if name == "minimax":
+        assert options == {"max_completion_tokens": 2048, "reasoning_effort": "low"}
+    elif name in ("qwen", "deepseek"):
+        assert options["response_format"] == {"type": "json_object"}
+        if name == "deepseek":
+            assert options["extra_body"]["thinking"]["type"] == "disabled"
+    else:
+        assert options == {"max_tokens": spec.tokens}
+
+
+def test_unrecognized_provider_never_falls_back():
+    with pytest.raises(ValueError):
+        select_provider({"AGENT_PROVIDER": "invalid"})
+
+
+@pytest.mark.parametrize(
+    "text,n", [("十二位", 12), ("三个人", 3), ("两位", 2), ("我们俩", 2), ("21人", 21), ("多少钱", None)]
+)
+def test_party_size(text, n):
+    assert count(text) == n
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["周日还有位吗", "周末有空位吗", "还剩几个名额", "预约取消能退多少钱", "停车在哪", "周日有折扣吗", "运费多少"],
+)
+def test_no_answer_for_unavailable_business_facts(agent, text):
+    decision = ask(agent, text)
+    assert decision.mode == "missing" and not decision.sources and "确认" in decision.reply
+    assert not any(word in decision.reply for word in ("168", "下午", "地铁", "烧制"))
+
+
+def test_question_rewrite_isolated_and_bounded(agent):
+    ask(agent, "周末有课吗？")
+    assert ask(agent, "那它多久？", "陈屿").mode == "clarify"
+    result = ask(agent, "那它多久？")
+    assert result.sources == ["课程时长"] and "小时" in result.reply and "手捏陶" in result.query
+    ask(agent, "作品能快递吗")
+    assert ask(agent, "那它多久？").sources == ["作品烧制周期"]
+    assert ask(agent, "我不是问价格，我问怎么坐地铁去").sources == ["到店路线"]
+    assert ask(agent, "怎么预约").sources == ["课程预约"]
+
+
+def test_multi_intent_and_computation(agent):
+    first = ask(agent, "3 人一共多少钱，地铁哪站下？")
+    assert "504" in first.reply and "青禾站" in first.reply
+    assert set(first.sources) == {"课程费用", "到店路线"}
+    assert "336" in ask(agent, "那两个人呢？").reply
+    assert "168" in ask(agent, "那人均多少？").reply
+    assert "336" not in ask(agent, "两个人每人多少钱？").reply
+    assert ask(agent, "这费用都包含什么？").sources == ["费用包含项目"]
+
+
+def test_invalid_knowledge_rejected(tmp_path):
+    kb = tmp_path / "kb.json"
+    row = {"title": "测试", "keywords": ["测试"], "answer": "测试"}
+    for invalid in ([row, row], [{**row, "duration": "不存在"}], [{**row, "unit_price": -1}]):
+        kb.write_text(json.dumps(invalid))
+        with pytest.raises(ValueError):
+            knowledge(kb)
+
+
+def cloud_fixture(agent, *results):
+    model = LanguageModel(agent.cfg)
+    model.client = Mock()
+    agent.generate = model
+
+    def completion(content):
+        return SimpleNamespace(
+            choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=content))]
+        )
+
+    create = model.client.chat.completions.create
+    create.side_effect = [completion(x) for x in results]
+    return create
+
+
+PRICE = '{"mode":"answer","query":"两人参加体验课合计多少元？","titles":["课程费用"]}'
+
+
+def test_two_stage_retrieval_only_sends_selected_rows(agent):
+    ask(agent, "怎么坐地铁过去", "陈屿")
+    ask(agent, "多少钱")
+    fence = chr(96) * 3
+    create = cloud_fixture(agent, PRICE, fence + 'json\n{"intent":"报价","reply":"一共 336 元。"}\n' + fence)
+    decision = ask(agent, "我俩呢？")
+    assert "336" in decision.reply
+    planning, answer = [json.loads(call.kwargs["messages"][1]["content"]) for call in create.call_args_list]
+    assert planning["历史"][0][0] == "多少钱" and "青禾站" not in str(planning)
+    assert list(answer["资料"]) == ["课程费用"] and "336" in answer["核算"]
+    assert decision.query == answer["独立问题"]
+
+
+def test_missing_title_or_false_price_not_sent(agent):
+    cloud_fixture(agent, '{"mode":"answer","query":"价格？","titles":["伪造来源"]}')
+    with pytest.raises(ModelError):
+        ask(agent, "多少钱？")
+    assert agent.memory.context("林晓", 5) == ({}, [])
+    cloud_fixture(agent, PRICE, '{"intent":"报价","reply":"特价 99 元。"}')
+    decision = ask(agent, "两个人多少钱？")
+    assert decision.status == "review" and not decision.reply
+
+
+def test_availability_never_uses_external_call(agent):
+    model = LanguageModel(agent.cfg)
+    model.client = Mock()
+    agent.generate = model
+    assert ask(agent, "周六还有位吗？").mode == "missing"
+    model.client.chat.completions.create.assert_not_called()
+
+
+def test_one_repair_for_invalid_catalog_selection(agent):
+    create = cloud_fixture(
+        agent,
+        '{"mode":"answer","query":"价格？","titles":["未知标题"]}',
+        PRICE,
+        '{"intent":"报价","reply":"两人一共 336 元。"}',
+    )
+    decision = ask(agent, "我们俩一共多少钱？")
+    assert decision.calls == create.call_count == 3
+    assert decision.sources == ["课程费用"] and "336" in decision.reply
+
+
+def test_never_repeat_generation_or_leak_unrelated_answers(agent):
+    ask(agent, "请问地铁怎么走？")
+    create = cloud_fixture(agent, PRICE, '{"reply":"无意图"}')
+    with pytest.raises(ModelError):
+        ask(agent, "我们俩多少钱？")
+    assert create.call_count == 2
+    answer = json.loads(create.call_args.kwargs["messages"][1]["content"])
+    assert answer["历史"] == [] and "青禾站" not in str(answer)
+
+
+def test_equivalent_lead_time_and_range_but_not_wrong_units(agent):
+    assert measurements("至少提前一天") == measurements("至少提前 1 天")
+    assert measurements("10-14天") == measurements("十到十四天") == {("10", "天"), ("14", "天")}
+    assert measurements("两小时") != measurements("2天")
+    assert measurements("三天") != measurements("提前一天")
+    plan = '{"mode":"answer","query":"改期要提前多久？","titles":["课程改期"]}'
+    cloud_fixture(agent, plan, '{"intent":"改期","reply":"请提前至少 1 天联系老师。"}')
+    assert ask(agent, "换时间提前多久说？").status == "demo"
+    cloud_fixture(agent, plan, '{"intent":"改期","reply":"提前 1 小时就可以。"}')
+    assert ask(agent, "改期要提前多久？").status == "review"
