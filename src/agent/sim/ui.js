@@ -56,7 +56,7 @@ function avatar(parent,id){
 }
 avatar($('#profile'),0);
 
-let state,toastTimer,quoting=null;
+let state,toastTimer,quoting=null,whitelistNames=['林晓','陈屿'];
 const nameOf=id=>seeds[id][0];
 const draft=$('#draft'),thread=$('#messages');
 function now(){return new Date().toTimeString().slice(0,5);}
@@ -299,7 +299,8 @@ function renderDrawer(){
   const card=add(box,'div','drawer-card');
   const wl=add(card,'div','drawer-row');
   add(wl,'span','','自动回复状态');
-  add(wl,'span','drawer-pill'+(state.active<2?'':' muted'),state.active<2?'白名单内':'不自动回复');
+  const inWl=!item.group&&whitelistNames.includes(item.name);
+  add(wl,'span','drawer-pill'+(inWl?'':' muted'),inWl?'白名单内':'不自动回复');
 
   const muteRow=add(card,'label','drawer-row toggle');
   add(muteRow,'span','','消息免打扰');

@@ -8,6 +8,7 @@ import os
 import platform
 import plistlib
 import tempfile
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -26,6 +27,7 @@ from .memory import Memory
 from .monitor import Monitor
 from .sender import PrivateSender
 from .settings import ROOT
+from .whitelist import WhitelistStore
 
 
 def profile(path):
@@ -47,18 +49,24 @@ def profile(path):
     return result
 
 
-def check(cfg, control=False):
+def live_whitelist(cfg) -> WhitelistStore:
+    return WhitelistStore(ROOT / "data" / "agent" / "whitelist.json", seed=cfg.contacts)
+
+
+def check(cfg, control=False, *, allow_empty_contacts=False):
     info = Path("/Applications/WeChat.app/Contents/Info.plist")
     version = (
         plistlib.loads(info.read_bytes())["CFBundleShortVersionString"] if info.exists() else "未在 /Applications 找到"
     )
     access = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
     access.AXIsProcessTrusted.restype = ctypes.c_bool
+    wl_path = ROOT / "data" / "agent" / "whitelist.json"
+    has_contacts = bool(cfg.contacts) or (wl_path.exists() and bool(WhitelistStore(wl_path).current()))
     checks = {
         "屏幕录制权限": bool(Quartz.CGPreflightScreenCaptureAccess()),
         "DASHSCOPE_API_KEY": bool(os.getenv("DASHSCOPE_API_KEY")),
         "回复模型密钥": bool(cfg.key),
-        "AGENT_CONTACTS 白名单": bool(cfg.contacts),
+        "AGENT_CONTACTS 白名单（或热白名单）": has_contacts or allow_empty_contacts,
         "辅助功能权限（发送或切换时需要）": access.AXIsProcessTrusted(),
     }
     print(f"macOS {platform.mac_ver()[0]} · 微信 {version} · 布局 {profile(cfg.layout).name}")
@@ -126,16 +134,48 @@ class DesktopControls(MacOSSystemAutomation):
         return True
 
 
-def watch(cfg, *, send, switch, once):
+def _record_non_whitelist(frame, contacts, store: WhitelistStore):
+    if not frame or frame.is_service_account_list:
+        return
+    if frame.chat_name and not frame.is_group and frame.chat_name not in contacts:
+        preview = frame.messages[-1].text if frame.messages else ""
+        if store.note_candidate(frame.chat_name, preview):
+            print(
+                f'白名单外私聊「{frame.chat_name}」· 执行 run_agent.py allow "{frame.chat_name}" 或在管理台一键放行即可即时生效',
+                flush=True,
+            )
+    for row in frame.chat_list_items:
+        unread = str(row.unread_count)
+        if row.nickname and row.nickname not in contacts and unread.isdecimal() and int(unread) > 0:
+            if store.note_candidate(row.nickname, row.last_message or f"{unread} 条未读"):
+                print(
+                    f'白名单外新未读「{row.nickname}」· 执行 run_agent.py allow "{row.nickname}" 或在管理台一键放行即可即时生效',
+                    flush=True,
+                )
+
+
+def watch(cfg, *, send, switch, once, ui=False, ui_port=8769):
     if send and not cfg.allow_send:
         raise ValueError("真实发送需同时配置 AGENT_ALLOW_SEND=1 并传入 --send")
-    if not check(cfg, send or switch):
+    if not check(cfg, send or switch, allow_empty_contacts=ui):
         raise ValueError("请先补齐上方配置与权限。未读取微信。")
     # Avoid leaking upstream debug output (message bodies, HTTP exceptions, clipboard values).
     logging.disable(logging.WARNING)
     logging.getLogger("wechat_reader").setLevel(logging.CRITICAL)
     base = ROOT / "data" / "agent"
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    store = live_whitelist(cfg)
+    ui_server = None
+    if ui:
+        import uvicorn
+
+        from .whitelist_ui import whitelist_app
+
+        ui_server = uvicorn.Server(
+            uvicorn.Config(whitelist_app(store), host="127.0.0.1", port=ui_port, access_log=False, log_level="warning")
+        )
+        threading.Thread(target=ui_server.run, daemon=True).start()
+        print(f"白名单热管理台 http://127.0.0.1:{ui_port} · 无需重启即时生效", flush=True)
     with (base / "watch.lock").open("a") as lock, tempfile.TemporaryDirectory(dir=base) as scratch:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -160,20 +200,35 @@ def watch(cfg, *, send, switch, once):
             def select(frame, row):
                 return ChatListClicker(frame.window_rect, frame.scale_factor, automation=controls).click_item(row)
 
+            live_cfg = replace(cfg, contacts=store.current())
+            agent = Agent(live_cfg, memory, LanguageModel(live_cfg))
             monitor = Monitor(
-                Agent(cfg, memory, LanguageModel(cfg)),
+                agent,
                 refresh=refresh,
                 sender=PrivateSender(automation=controls) if send else None,
                 switch=select if switch else None,
             )
-            print("已启用真实发送" if send else "仅生成草稿，不会发送", "· 首帧只建立基线 · Ctrl+C 退出", flush=True)
+            print(
+                "已启用真实发送" if send else "仅生成草稿，不会发送",
+                f"· 白名单 {len(agent.cfg.contacts)} 人 · 首帧只建立基线 · Ctrl+C 退出",
+                flush=True,
+            )
             running = False
             failures = 0
             while True:
                 force_refresh = False
+                latest_contacts = store.current()
+                if latest_contacts != agent.cfg.contacts:
+                    agent.cfg = replace(agent.cfg, contacts=latest_contacts)
+                    print(
+                        "白名单已热更新：",
+                        "、".join(sorted(latest_contacts)) if latest_contacts else "（空）",
+                        flush=True,
+                    )
                 try:
                     with CaptureLease():
                         frame = reader.perceive()
+                        _record_non_whitelist(frame, agent.cfg.contacts, store)
                         result = monitor.step(frame)
                         force_refresh = result.status in {"stale", "switch"} or (
                             switch and result.status in {"draft", "blocked", "review", "confirmed"}
@@ -209,5 +264,7 @@ def watch(cfg, *, send, switch, once):
                     return
                 time.sleep(min(cfg.interval * 2 ** min(failures, 4), max(30, cfg.interval)))
         finally:
+            if ui_server is not None:
+                ui_server.should_exit = True
             tempfile.tempdir = previous_temp
             memory.db.close()

@@ -30,6 +30,7 @@ from .memory import Memory
 from .monitor import Monitor
 from .sender import PrivateSender
 from .settings import Settings
+from .whitelist import valid_private_contact
 
 ASSETS = Path(__file__).with_name("sim")
 
@@ -44,6 +45,10 @@ class ParseRequest(BaseModel):
 class ApplyRequest(BaseModel):
     rows: list[dict]
     mode: str = "append"
+
+
+class ContactRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
 
 
 class TabControls(SystemAutomation):
@@ -133,11 +138,14 @@ def visible_frame(data):
 
 
 class TabSession:
-    def __init__(self, request, model=None, *, rows=None):
+    def __init__(self, request, model=None, *, rows=None, contacts=None, on_candidate=None):
         self.request = request
         self.memory = Memory(":memory:")
+        self.on_candidate = on_candidate
         # Never inherit desktop contacts, private knowledge paths or permission settings.
         cfg = replace(Settings.load(demo=True, isolated=True), allow_send=True)
+        if contacts is not None:
+            cfg = replace(cfg, contacts=frozenset(contacts))
         self.controls = TabControls(request)
         agent = Agent(cfg, self.memory, model or offline)
         if rows is not None:
@@ -152,6 +160,9 @@ class TabSession:
     def set_rows(self, rows):
         self.monitor.agent.rows = [dict(r) for r in rows]
 
+    def set_contacts(self, contacts):
+        self.monitor.agent.cfg = replace(self.monitor.agent.cfg, contacts=frozenset(contacts))
+
     def switch(self, frame, row):
         return ChatListClicker(frame.window_rect, frame.scale_factor, automation=self.controls).click_item(row)
 
@@ -160,6 +171,13 @@ class TabSession:
 
     def tick(self):
         frame = self.read()
+        if self.on_candidate and frame:
+            allowed = self.monitor.agent.cfg.contacts
+            if frame.chat_name and not frame.is_group and frame.chat_name not in allowed:
+                self.on_candidate(frame.chat_name, frame.messages[-1].text if frame.messages else "")
+            for row in frame.chat_list_items:
+                if row.nickname and row.nickname not in allowed and str(row.unread_count).isdecimal() and int(row.unread_count) > 0:
+                    self.on_candidate(row.nickname, f"{row.unread_count} 条未读")
         decision = self.monitor.step(frame)
         return {**asdict(decision), "chat": frame.chat_name, "bubbles": len(frame.messages)}
 
@@ -172,13 +190,32 @@ def simulator_app(*, llm=False):
     model = LanguageModel(Settings.load(demo=True)) if llm else None
     default_cfg = Settings.load(demo=True, isolated=True)
     default_rows = load_knowledge(default_cfg.knowledge)
+    default_contacts = sorted(default_cfg.contacts)
     active_rows: list[dict] = [dict(r) for r in default_rows]
+    active_contacts: list[str] = list(default_contacts)
+    recent_candidates: list[dict] = []
     live_sessions: set[TabSession] = set()
 
     def broadcast_rows():
         snapshot = [dict(r) for r in active_rows]
         for tab in list(live_sessions):
             tab.set_rows(snapshot)
+
+    def broadcast_contacts():
+        snapshot = list(active_contacts)
+        for tab in list(live_sessions):
+            tab.set_contacts(snapshot)
+
+    def record_candidate(name: str, preview: str = ""):
+        try:
+            clean = valid_private_contact(name)
+        except ValueError:
+            return
+        if clean in active_contacts:
+            return
+        recent_candidates[:] = [c for c in recent_candidates if c["name"] != clean]
+        recent_candidates.insert(0, {"name": clean, "preview": (preview or "")[:50]})
+        del recent_candidates[15:]
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
@@ -277,6 +314,39 @@ def simulator_app(*, llm=False):
         broadcast_rows()
         return {"ok": True, "total": len(active_rows), "rows": [dict(r) for r in active_rows]}
 
+    @app.get("/contacts")
+    def get_contacts():
+        return {"contacts": list(active_contacts), "candidates": list(recent_candidates)}
+
+    @app.post("/contacts/add")
+    def add_contact(req: ContactRequest):
+        try:
+            clean = valid_private_contact(req.name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        added = clean not in active_contacts
+        if added:
+            active_contacts.append(clean)
+        recent_candidates[:] = [c for c in recent_candidates if c["name"] != clean]
+        broadcast_contacts()
+        return {"ok": True, "added": added, "name": clean, "contacts": list(active_contacts), "candidates": list(recent_candidates)}
+
+    @app.post("/contacts/remove")
+    def remove_contact(req: ContactRequest):
+        clean = req.name.strip()
+        removed = clean in active_contacts
+        if removed:
+            active_contacts.remove(clean)
+        broadcast_contacts()
+        return {"ok": True, "removed": removed, "name": clean, "contacts": list(active_contacts), "candidates": list(recent_candidates)}
+
+    @app.post("/contacts/reset")
+    def reset_contacts():
+        active_contacts[:] = list(default_contacts)
+        recent_candidates.clear()
+        broadcast_contacts()
+        return {"ok": True, "contacts": list(active_contacts), "candidates": []}
+
     pairs: dict[tuple[str, str], WebSocket] = {}
 
     @app.websocket("/pair/{role}/{room}")
@@ -338,16 +408,31 @@ def simulator_app(*, llm=False):
             return future.result(timeout=14)
 
         generator = None if ws.query_params.get("offline") == "1" else model
-        tab = TabSession(request, generator, rows=active_rows)
-        live_sessions.add(tab)
+        is_suite = ws.query_params.get("suite") == "1"
+
+        def make_tab():
+            if is_suite:
+                return TabSession(request, generator)
+            return TabSession(
+                request,
+                generator,
+                rows=active_rows,
+                contacts=active_contacts,
+                on_candidate=record_candidate,
+            )
+
+        tab = make_tab()
+        if not is_suite:
+            live_sessions.add(tab)
         try:
             while True:
                 cmd = await ws.receive_json()
                 if cmd == {"action": "reset"}:
                     live_sessions.discard(tab)
                     tab.close()
-                    tab = TabSession(request, generator, rows=active_rows)
-                    live_sessions.add(tab)
+                    tab = make_tab()
+                    if not is_suite:
+                        live_sessions.add(tab)
                 elif cmd != {"action": "step"}:
                     await ws.close(code=1008)
                     break

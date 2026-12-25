@@ -40,7 +40,15 @@ MiniMax 读取 `MINIMAX_API_KEY` 或 `MINIMAX_KEY`。使用默认的通义千问
 ```sh
 .venv/bin/python run_agent.py doctor
 .venv/bin/python run_agent.py watch --once
-.venv/bin/python run_agent.py watch
+.venv/bin/python run_agent.py watch --ui
+```
+
+**白名单零重启热管理**　真机运行 `watch` 时无需改 `.env` 或重启进程：启动时加 `--ui`（或在另一终端运行 `.venv/bin/python run_agent.py contacts`）会打开本机白名单热管理页 `http://127.0.0.1:8769`，有白名单外陌生人发来私聊会自动出现在「待放行」列表，点「+ 立即加入白名单」在下一轮轮询即刻生效；也可直接用命令实时放行/移出：
+
+```sh
+.venv/bin/python run_agent.py allow "新客户备注名"
+.venv/bin/python run_agent.py deny "新客户备注名"
+.venv/bin/python run_agent.py allow
 ```
 
 默认监听当前会话，每次轮询完成后等待 3 秒。首帧仅用于识别已有消息。请在出现「微信窗口读取成功」后，从测试账号发一条新消息。可选的 `watch --switch` 会点击侧栏中白名单联系人的新增未读并改变已读状态。请将测试会话置顶并保持可见，新出现的侧栏行先记录未读数，之后增加时才切换。

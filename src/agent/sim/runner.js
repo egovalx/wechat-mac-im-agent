@@ -2,12 +2,81 @@
 // Nothing in this protocol can operate outside #wechat. The virtual clipboard resides in Python.
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 let running=false,manual,report=[],polling=false,connected=false,transport,sequence=0,state;
+let whitelistContacts=['林晓','陈屿'],whitelistCandidates=[];
 const sender=$('#from'),eventsBox=$('#events');
 const pending=new Map();
-seeds.forEach(([name],id)=>{
- const opt=add(sender,'option','',name+'  ·  '+(id<2?'白名单内':name.endsWith(')')?'群聊':'白名单外'));
- opt.value=String(id);
-});
+function isGroupSeed(id){return seeds[id][0].endsWith(')')||seeds[id][0]==='文件传输助手';}
+function renderSenderSelect(){
+ const prev=sender.value||'0';
+ sender.replaceChildren();
+ seeds.forEach(([name],id)=>{
+   const inWl=whitelistContacts.includes(name);
+   const tag=name.endsWith(')')?'群聊':name==='文件传输助手'?'系统号':inWl?'白名单内':'白名单外';
+   const opt=add(sender,'option','',name+'  ·  '+tag);
+   opt.value=String(id);
+ });
+ sender.value=prev;
+ renderWlControls();
+}
+function renderWlControls(){
+ const id=Number(sender.value||0),name=seeds[id]?.[0]||'';
+ const btn=$('#toggleSenderWl');
+ if(isGroupSeed(id)){
+   btn.hidden=true;
+ }else{
+   btn.hidden=false;
+   const inWl=whitelistContacts.includes(name);
+   btn.textContent=inWl?'移出白名单':'+ 加入白名单';
+   btn.className='wl-inline-btn'+(inWl?' remove':'');
+ }
+ const strip=$('#wlStrip');strip.replaceChildren();
+ add(strip,'span','','白名单：');
+ if(!whitelistContacts.length){
+   add(strip,'span','','（空）');
+ }else{
+   whitelistContacts.forEach(c=>{
+     const chip=add(strip,'span','wl-chip',c);
+     const x=add(chip,'button','','×');x.type='button';x.title='将 '+c+' 移出白名单';
+     x.onclick=()=>mutateWhitelist('remove',c);
+   });
+ }
+ const alertBox=$('#wlAlert');
+ const latest=whitelistCandidates.find(c=>!whitelistContacts.includes(c.name));
+ if(!latest){alertBox.hidden=true;}
+ else{
+   alertBox.hidden=false;alertBox.replaceChildren();
+   add(alertBox,'span','','白名单外私聊「'+latest.name+'」'+(latest.preview?' · '+latest.preview:''));
+   const allowBtn=add(alertBox,'button','','+ 立即加入白名单');allowBtn.type='button';
+   allowBtn.onclick=()=>mutateWhitelist('add',latest.name);
+ }
+}
+async function syncWhitelistFromServer(){
+ try{
+   const data=await kbApi('/contacts');
+   whitelistContacts=data.contacts||[];
+   whitelistCandidates=data.candidates||[];
+   renderSenderSelect();
+   if(connected)invoke({op:'whitelist',contacts:whitelistContacts}).catch(()=>{});
+ }catch{}
+}
+async function mutateWhitelist(action,name){
+ try{
+   const data=await kbApi('/contacts/'+action,{name});
+   whitelistContacts=data.contacts||[];
+   whitelistCandidates=data.candidates||[];
+   renderSenderSelect();
+   if(connected)await invoke({op:'whitelist',contacts:whitelistContacts}).catch(()=>{});
+   log('白名单',(action==='add'?'已即时加入「':'已即时移出「')+name+'」（无需重启）');
+   if(action==='add'&&$('#auto').checked)tick(true);
+ }catch(err){log('异常',err.message,'red');}
+}
+sender.onchange=renderWlControls;
+$('#toggleSenderWl').onclick=()=>{
+ const name=seeds[Number(sender.value||0)]?.[0];
+ if(!name)return;
+ mutateWhitelist(whitelistContacts.includes(name)?'remove':'add',name);
+};
+renderSenderSelect();
 const statusNames={switch:'切换',draft:'草稿',stale:'已取消',blocked:'拦截',pending:'待确认',confirmed:'已确认',failed:'停止发送',review:'转人工',idle:'等待'};
 function log(label,text,cl=''){
  const row=document.createElement('div');row.className='log '+cl;
@@ -15,8 +84,11 @@ function log(label,text,cl=''){
  eventsBox.prepend(row);if(eventsBox.children.length>50)eventsBox.lastChild.remove();
 }
 let mode,knowledgeSelected=false;
-function connection(offline=false){
- const socket=new WebSocket('ws://'+location.host+'/session'+(offline?'?offline=1':''));
+function connection(offline=false,suite=false){
+ const qs=[];
+ if(offline)qs.push('offline=1');
+ if(suite)qs.push('suite=1');
+ const socket=new WebSocket('ws://'+location.host+'/session'+(qs.length?'?'+qs.join('&'):''));
  const link={socket,wait:null};
  link.ready=new Promise((resolve,reject)=>{
    socket.onopen=resolve;socket.onerror=()=>reject(Error('本地连接失败'));
@@ -72,6 +144,7 @@ async function tick(force=false,reset=false){
    if(force&&r.status==='idle')log('抓取',r.chat+' · 画面中有 '+r.bubbles+' 条消息');
    if(r.status!=='idle'||force)log(statusNames[r.status]||r.status,r.chat+' · '+r.intent+(r.reply?' · '+r.reply:''),
       ['blocked','stale','failed'].includes(r.status)?'amber':'');
+   await syncWhitelistFromServer();
  }catch(err){log('异常',err.message,'red');$('#auto').checked=false;}
  finally{polling=false;lock();}
 }
@@ -115,7 +188,9 @@ for(const [label,value] of [
 }
 $('#reset').onclick=async()=>{
  await invoke({op:'reset'});$('#incoming').value='那多少钱呢？';
- eventsBox.replaceChildren();report=[];showCases();tab(false);await tick(false,true);log('就绪','已重置会话、角标和记忆');
+ await kbApi('/contacts/reset',{}).catch(()=>{});
+ await syncWhitelistFromServer();
+ eventsBox.replaceChildren();report=[];showCases();tab(false);await tick(false,true);log('就绪','已重置会话、角标、白名单和记忆');
 };
 function verify(value,detail){if(!value)throw Error(detail);}
 const own=id=>state.items[id].own;
@@ -192,7 +267,7 @@ async function runSuite(){
  if(running||polling)return;
  running=true;lock();showCases();tab(true,knowledgeSelected);report=[];
  const list=knowledgeSelected?knowledgeCases:scenarios;
- const bridge=connection(!knowledgeSelected);
+ const bridge=connection(!knowledgeSelected,true);
  $('#manualTab').disabled=true;
  try{
    await bridge.ready;await invoke({op:'save'});
@@ -276,9 +351,9 @@ function pair(){
    if(m.pair===true){
      manual=connection();
      try{
-       await manual.ready;connected=true;await manual.step(true);
+       await manual.ready;connected=true;await syncWhitelistFromServer();await manual.step(true);
        $('#link').classList.add('ready');$('#link').lastChild.textContent='模拟器已连接';
-       log('就绪','已识别独立窗口，等待新消息');log('白名单','林晓、陈屿');lock();
+       log('就绪','已识别独立窗口，等待新消息');log('白名单',whitelistContacts.join('、')||'（空）');lock();
      }catch(err){log('错误',err.message,'red');disconnected();}
      return;
    }

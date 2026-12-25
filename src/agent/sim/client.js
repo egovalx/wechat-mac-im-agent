@@ -75,6 +75,9 @@ function command(cmd){
  case 'open':openChat(cmd.id);return true;
  case 'fault':fault=cmd.value;return true;
  case 'draft':setDraft(cmd.text);return true;
+ case 'whitelist':
+   if(Array.isArray(cmd.contacts)){whitelistNames=cmd.contacts;if(!$('#drawer').hidden)renderDrawer();}
+   return true;
  case 'audit':
    if(!running)return null;
    return {active:state.active,draft:draft.value,

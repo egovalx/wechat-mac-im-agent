@@ -47,6 +47,14 @@ def main():
     live.add_argument("--send", action="store_true", help="真实发送，需 AGENT_ALLOW_SEND=1")
     live.add_argument("--switch", action="store_true", help="允许点击白名单新增未读，会影响已读状态")
     live.add_argument("--once", action="store_true", help="仅检查首帧识别，不切换或回复")
+    live.add_argument("--ui", action="store_true", help="同时启动本机白名单热管理页（无需重启即时生效）")
+    live.add_argument("--ui-port", type=int, default=8769, help="白名单热管理页端口，默认 8769")
+    allow_cmd = commands.add_parser("allow", help="无需重启，动态将私聊联系人加入白名单（无参数时查看当前列表）")
+    allow_cmd.add_argument("names", nargs="*", help="私聊完整备注名")
+    deny_cmd = commands.add_parser("deny", help="无需重启，动态将联系人移出白名单")
+    deny_cmd.add_argument("names", nargs="+", help="私聊完整备注名")
+    contacts_cmd = commands.add_parser("contacts", help="打开本机白名单热管理网页（可与运行中的 watch 实时联动）")
+    contacts_cmd.add_argument("--port", type=int, default=8769)
     forget = commands.add_parser("forget", help="清除指定私聊在本助手中的本地记忆")
     forget.add_argument("name")
     imp = commands.add_parser("import", help="将 .docx / .txt / .md 文档整理为标准知识库 JSON")
@@ -139,6 +147,31 @@ def main():
             f"已写入 {out_path}（新增 {stats['added']} 条，更新 {stats['updated']} 条，共 {stats['total']} 条）。",
             flush=True,
         )
+    elif args.command in ("allow", "deny", "contacts"):
+        from src.agent.whitelist import WhitelistStore
+
+        store = WhitelistStore(ROOT / "data" / "agent" / "whitelist.json", seed=cfg.contacts)
+        if args.command == "contacts":
+            import uvicorn
+
+            from src.agent.whitelist_ui import whitelist_app
+
+            print(f"白名单热管理台 http://127.0.0.1:{args.port} · 修改无需重启 watch 即时生效", flush=True)
+            uvicorn.run(whitelist_app(store), host="127.0.0.1", port=args.port, access_log=False)
+        elif args.command == "allow":
+            if not args.names:
+                snap = store.snapshot()
+                print("当前白名单：", "、".join(snap["contacts"]) if snap["contacts"] else "（空）")
+                if snap["candidates"]:
+                    print("近期白名单外私聊：", "、".join(c["name"] for c in snap["candidates"]))
+            else:
+                for name in args.names:
+                    res = store.add(name)
+                    print(("已加入白名单（即时生效）：" if res["added"] else "已在白名单中：") + res["name"])
+        else:
+            for name in args.names:
+                res = store.remove(name)
+                print(("已移出白名单（即时生效）：" if res["removed"] else "不在白名单中：") + res["name"])
     elif args.command == "forget":
         import fcntl
 
@@ -163,7 +196,7 @@ def main():
         else:
             if args.once and (args.switch or args.send):
                 parser.error("--once 不可与 --send 或 --switch 组合")
-            watch(cfg, send=args.send, switch=args.switch, once=args.once)
+            watch(cfg, send=args.send, switch=args.switch, once=args.once, ui=args.ui, ui_port=args.ui_port)
 
 
 if __name__ == "__main__":

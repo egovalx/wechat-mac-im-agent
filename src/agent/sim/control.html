@@ -33,8 +33,13 @@
     <div id="warning" hidden>云端模式会提交模拟消息、历史和示例资料，并产生费用。请勿输入隐私信息。</div>
     <section id="manual">
       <form id="compose">
-        <label for="from">发信人</label>
+        <div class="wl-head">
+          <label for="from">发信人</label>
+          <button type="button" id="toggleSenderWl" class="wl-inline-btn"></button>
+        </div>
         <div class="select"><select id="from"></select><i data-icon="down"></i></div>
+        <div id="wlStrip" class="wl-strip"></div>
+        <div id="wlAlert" class="wl-alert" hidden></div>
         <label for="incoming">消息内容</label>
         <textarea id="incoming" rows="3" placeholder="输入想要测试的消息…" maxlength="2000">那多少钱呢？</textarea>
         <div id="examples"></div>
