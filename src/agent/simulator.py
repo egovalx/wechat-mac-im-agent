@@ -14,6 +14,7 @@ from src.action.system_automation import SystemAutomation
 from src.models.base import ChatListItem, ChatMessage, PerceptionResult, Rect, SenderType
 
 from .engine import Agent, LanguageModel, ModelError, offline
+from .knowledge import knowledge as load_knowledge
 from .memory import Memory
 from .monitor import Monitor
 from .sender import PrivateSender
@@ -164,6 +165,20 @@ def simulator_app(*, llm=False):
     @app.get("/mode")
     def mode():
         return {"model": model.cfg.model if model else "offline", "cloud": bool(model)}
+
+    @app.get("/knowledge")
+    def kb_rows():
+        cfg = Settings.load(demo=True, isolated=True)
+        return [
+            {
+                "title": row["title"],
+                "question": row.get("question", ""),
+                "answer": row["answer"],
+                "unit_price": row.get("unit_price"),
+                "verbatim": bool(row.get("verbatim", False)),
+            }
+            for row in load_knowledge(cfg.knowledge)
+        ]
 
     pairs: dict[tuple[str, str], WebSocket] = {}
 
