@@ -395,13 +395,17 @@ class DesktopControls(MacOSSystemAutomation):
         ok, rect, _ = self.get_window_rect("WeChat")
         if not ok or not rect or not (rect.x < x < rect.x + rect.width and rect.y < y < rect.y + rect.height):
             return False
+        Quartz.CGWarpMouseCursorPosition((x, y))
+        Quartz.CGAssociateMouseAndMouseCursorPosition(True)
         moved = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (x, y), Quartz.kCGMouseButtonLeft)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, moved)
-        time.sleep(0.03)
-        down = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDown, (x, y), Quartz.kCGMouseButtonLeft)
-        Quartz.CGEventPost(Quartz.kCGHIDEventTap, down)
         time.sleep(0.04)
+        down = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDown, (x, y), Quartz.kCGMouseButtonLeft)
+        Quartz.CGEventSetIntegerValueField(down, Quartz.kCGMouseEventClickState, 1)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, down)
+        time.sleep(0.05)
         up = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseUp, (x, y), Quartz.kCGMouseButtonLeft)
+        Quartz.CGEventSetIntegerValueField(up, Quartz.kCGMouseEventClickState, 1)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, up)
         return True
 

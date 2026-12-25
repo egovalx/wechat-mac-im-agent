@@ -25,13 +25,21 @@ class PrivateSender(WeChatMessageSender):
             raise RuntimeError(TARGET_MISMATCH)
 
     def _paste(self, delay: float, chat_name: str) -> tuple[int, str]:
-        """Use hardware key code 9 (V) so Chinese IMEs (拼音/搜狗/微信输入法) never swallow Cmd+V."""
+        """Prefer WeChat's native Edit->Paste menu item (immune to Chinese IME/hotkey hooks), fallback to key code 9."""
         self._require_target(chat_name)
         script = f'''
             tell application "System Events"
                 tell process "WeChat"
                     if not frontmost then error "WeChat is not frontmost"
-                    key code 9 using command down
+                    try
+                        click menu item "粘贴" of menu 1 of menu bar item "编辑" of menu bar 1
+                    on error
+                        try
+                            click menu item "Paste" of menu 1 of menu bar item "Edit" of menu bar 1
+                        on error
+                            key code 9 using command down
+                        end try
+                    end try
                     delay {delay}
                 end tell
             end tell
@@ -40,13 +48,25 @@ class PrivateSender(WeChatMessageSender):
         return rc, stderr[:200]
 
     def _verify(self) -> tuple[str, int, int]:
-        """Use hardware key codes 0 (A) and 8 (C) so Chinese IMEs never break select-all/copy verification."""
+        """Prefer native Edit->Select All + Copy menu items (immune to Chinese IME/key-code drops), fallback to key codes."""
         script = '''
             tell application "System Events"
                 tell process "WeChat"
-                    key code 0 using command down
-                    delay 0.2
-                    key code 8 using command down
+                    try
+                        click menu item "全选" of menu 1 of menu bar item "编辑" of menu bar 1
+                        delay 0.15
+                        click menu item "拷贝" of menu 1 of menu bar item "编辑" of menu bar 1
+                    on error
+                        try
+                            click menu item "Select All" of menu 1 of menu bar item "Edit" of menu bar 1
+                            delay 0.15
+                            click menu item "Copy" of menu 1 of menu bar item "Edit" of menu bar 1
+                        on error
+                            key code 0 using command down
+                            delay 0.2
+                            key code 8 using command down
+                        end try
+                    end try
                     delay 0.2
                 end tell
             end tell

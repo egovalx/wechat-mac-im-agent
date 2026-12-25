@@ -87,9 +87,17 @@ class TabControls(SystemAutomation):
         return True, self.clip
 
     def run_applescript(self, script, timeout=5):
-        if 'keystroke "v" using command down' in script or "key code 9 using command down" in script:
+        if (
+            'keystroke "v" using command down' in script
+            or "key code 9 using command down" in script
+            or 'menu item "粘贴"' in script
+        ):
             done = self.request("paste", text=self.clip)
-        elif 'keystroke "c" using command down' in script or "key code 8 using command down" in script:
+        elif (
+            'keystroke "c" using command down' in script
+            or "key code 8 using command down" in script
+            or 'menu item "拷贝"' in script
+        ):
             selection = self.request("copy")
             done = isinstance(selection, str)
             if done:
