@@ -72,12 +72,50 @@ def main():
     imp.add_argument("--replace", action="store_true", help="覆盖目标文件，默认追加合并")
     imp.add_argument("--llm", action="store_true", help="使用云端大模型智能拆解为标准知识条目")
     imp.add_argument("--provider", choices=[*PROVIDERS, "custom"], help="选择云端供应商，需配合 --llm")
+    mcp_cmd = commands.add_parser(
+        "mcp",
+        help="启动标准 MCP 服务（stdio / Streamable HTTP），供 Claude / Cursor / Antigravity 等外部 AI 工具调用",
+    )
+    mcp_cmd.add_argument("--transport", choices=["stdio", "http"], default="stdio", help="传输模式，默认 stdio")
+    mcp_cmd.add_argument("--port", type=int, default=8771, help="HTTP 传输模式端口（仅绑定 127.0.0.1），默认 8771")
+    mcp_cmd.add_argument("--llm", action="store_true", help="启用云端大模型生成回复与智能导入知识库")
+    mcp_cmd.add_argument("--provider", choices=[*PROVIDERS, "custom"], help="选择云端供应商，需配合 --llm")
+    mcp_cmd.add_argument("--allow-send", action="store_true", help="允许 send_wechat_reply 在 dry_run=false 时真实发送")
+    mcp_cmd.add_argument("--mirror-url", default="", help="可选：连接运行中的镜像服务地址，如 http://127.0.0.1:8770")
+    mcp_cmd.add_argument("--token", default="", help="HTTP 模式可选 Bearer 鉴权令牌（默认读 AGENT_MCP_TOKEN）")
     args = parser.parse_args()
     if getattr(args, "provider", None):
         if args.command != "watch" and not args.llm:
             parser.error("--provider 需要同时指定 --llm")
         os.environ["AGENT_PROVIDER"] = args.provider
     os.umask(0o077)
+    if args.command == "mcp":
+        from src.agent.mcp_server import ZhihuiMCPServer, mcp_http_app
+
+        cfg = Settings.load(demo=False)
+        model = LanguageModel(cfg) if args.llm else None
+        server = ZhihuiMCPServer(
+            cfg,
+            model=model,
+            allow_send=args.allow_send,
+            mirror_url=args.mirror_url,
+        )
+        try:
+            if args.transport == "http":
+                import uvicorn
+
+                token = args.token or os.getenv("AGENT_MCP_TOKEN", "")
+                print(
+                    f"知回 MCP 服务（Streamable HTTP） http://127.0.0.1:{args.port}/mcp"
+                    + (" · 已启用 Bearer 鉴权" if token else ""),
+                    flush=True,
+                )
+                uvicorn.run(mcp_http_app(server, token=token), host="127.0.0.1", port=args.port, access_log=False)
+            else:
+                server.serve_stdio()
+        finally:
+            server.close()
+        return
     if args.command == "mirror":
         from src.agent.desktop import check, live_whitelist
         from src.agent.mirror import MirrorBridge

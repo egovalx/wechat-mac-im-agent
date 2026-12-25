@@ -98,7 +98,8 @@ flowchart TD
 
 | 层次 | 模块路径 | 核心职责 |
 | --- | --- | --- |
-| **CLI 入口** | `run_agent.py` | 统一提供 `mirror`（真机镜像 + 界面内动态切真机发送）、`watch`（真机监听，支持 `--send`/`--switch`/`--ui`/`--provider`）、`sim`（双窗口模拟微信）、`import`（文档批量入库）、`allow`/`deny`/`contacts`（零重启白名单）、`web`/`demo`/`doctor`/`forget` |
+| **CLI 入口** | `run_agent.py` | 统一提供 `mcp`（标准 MCP 服务，stdio / Streamable HTTP）、`mirror`（真机镜像 + 界面内动态切真机发送）、`watch`（真机监听，支持 `--send`/`--switch`/`--ui`/`--provider`）、`sim`（双窗口模拟微信）、`import`（文档批量入库）、`allow`/`deny`/`contacts`（零重启白名单）、`web`/`demo`/`doctor`/`forget` |
+| **MCP 服务层** | `src/agent/mcp_server.py` | 实现零额外依赖的标准 MCP JSON-RPC 2.0 服务（兼容 `2025-06-18` / `2025-03-26` / `2024-11-05`），对外提供 10 个 Tools 与 4 个只读 Resources，供 Claude Desktop / Cursor / Antigravity 等外部 AI 工具安全调用，详见 [MCP 接入指南](mcp.md) |
 | **配置与供应商** | `src/agent/settings.py`<br>`src/agent/providers.py` | 读取 `.env` 与 `.env.example` 默认值，校验范围与白名单；按 `AGENT_PROVIDER` 隔离路由至通义千问、DeepSeek、MiniMax（原生开启 `response_format: json_object`）、智谱 GLM、Kimi 或自定义兼容端点 |
 | **真机桌面适配** | `src/agent/desktop.py`<br>`src/action/chat_title.py` | 封装 macOS 权限检查（兼容 macOS 27 `录屏与系统录音`/`系统与App保护覆盖` 与旧版 `屏幕录制`/`辅助功能`）、`AdaptiveLayoutParser` 实时分割线检测与 `500×460` 紧凑窗口适配、文件锁（`watch.lock`）、临时截图清理、`VisionClient` 及 Quartz 点击 |
 | **真机镜像桥接** | `src/agent/mirror.py` | 默认以只读零风控模式将真实微信同步至模拟机并保留历史模拟回复气泡；提供 `set_live_send()` 在控制台界面内热切换「安全镜像 ↔ 真机自动回复」与「自动切换未读」，`_rekey_chat_locked()` 防 OCR 昵称分裂，`_agent_lock` 分离网络调用与界面轮询 |
@@ -199,7 +200,7 @@ sequenceDiagram
 - **网络与权限边界**：FastAPI 仅监听 `127.0.0.1`，开启 `TrustedHostMiddleware`、严格 `Content-Security-Policy` 与 WebSocket 同源 `Origin` 校验；页面无法开启云端模式或读写本地配置；`TabControls` 禁用 `capture_screen` / `send_keys` / 系统剪贴板，所有粘贴复制均在 Python 内存完成。
 - **双独立窗口架构**：`scripts/simulator.swift` 通过 AppKit + `WKWebView`（非持久化存储）拉起两个独立原生窗口——左侧为 1:1 复刻 Mac 微信 4.x（浅色纯白底板与深色分层炭灰）的纯聊天窗，右侧为抓取控制台，二者通过服务端 `/pair/{role}/{room}` WebSocket 通信。
 - **三层自动化验证**：
-  1. **单元测试（`pytest`，105 项）**：覆盖路由拦截、多供应商隔离与 JSON 纠偏重试、多课程算账、OCR 昵称/标点/单气泡抖动容错、热白名单、云端文档知识库导入、镜像回复保留与界面内真机发送开关全链路。
+  1. **单元测试（`pytest`，109 项）**：覆盖路由拦截、多供应商隔离与 JSON 纠偏重试、多课程算账、OCR 昵称/标点/单气泡抖动容错、热白名单、云端文档知识库导入、镜像回复保留、界面内真机发送开关以及 MCP stdio/HTTP 全协议。
   2. **浏览器端到端回归（`scripts/verify_simulator.py` + Playwright）**：在独立 Chromium 上下文中运行 12 项收发状态机测试（浅色/深色）、18 组 30 轮知识库问答测试、Word 上传导入与真机镜像/发送模式切换界面测试。
   3. **像素级 Apple Vision OCR 实测（`--ocr --scale 2`）**：不读取 DOM，直接对 2× Retina 模拟微信截图执行标题栏分割、红点未读检测、气泡连通域定位与 Apple Vision OCR，完整跑通 `switch → pending → confirmed` 闭环。
 

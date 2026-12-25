@@ -102,11 +102,23 @@ MiniMax 读取 `MINIMAX_API_KEY` 或 `MINIMAX_KEY`。使用默认的通义千问
 
 ```sh
 .venv/bin/python -m pip install pytest
-.venv/bin/python -m pytest -q src/tests/test_personal_agent.py src/tests/test_simulator.py src/tests/test_agent_knowledge.py src/tests/test_knowledge_ingest.py src/tests/test_whitelist.py src/tests/test_mirror.py
+.venv/bin/python -m pytest -q src/tests/test_personal_agent.py src/tests/test_simulator.py src/tests/test_agent_knowledge.py src/tests/test_knowledge_ingest.py src/tests/test_whitelist.py src/tests/test_mirror.py src/tests/test_mcp_server.py
 ```
+
+**对外提供标准 MCP 服务（供 Claude / Cursor / Antigravity 等其他 AI 工具调用）**：
+
+```sh
+# stdio 模式（推荐，直接配置到各 AI 客户端）
+.venv/bin/python run_agent.py mcp --llm --provider minimax
+# 或本机 Streamable HTTP 模式（可选 Bearer 鉴权）
+AGENT_MCP_TOKEN="your-secret" .venv/bin/python run_agent.py mcp --transport http --port 8771 --llm --provider minimax
+```
+
+完整 10 个 Tool / 4 个 Resource 的输入输出协议与客户端接入配置见 [MCP 服务接入指南](docs/mcp.md)。
 
 - `src/agent/desktop.py` 连接上游窗口感知（含 `AdaptiveLayoutParser` 任意尺寸适配）、macOS 操作和标题校验。
 - `src/agent/mirror.py` 提供真机镜像桥接（默认只读零风控，支持控制台界面内实时切换「真机自动回复」与未读自动切换）。
+- `src/agent/mcp_server.py` 提供标准 MCP JSON-RPC 2.0 服务（stdio 与 loopback Streamable HTTP），对外暴露回复生成、只读抓聊、受控发送、白名单/知识库/记忆管理。
 - `src/agent/whitelist.py` 与 `src/agent/whitelist_ui.py` 提供原子持久化热白名单、OCR 抖动归一化与本机管理页。
 - `src/agent/ingest.py` 提供 `.docx` / `.txt` / `.md` / 粘贴文本的云端大模型知识库结构化导入与合并。
 - `src/agent/monitor.py` 比对消息、防 OCR 气泡/标题抖动、去重、合并连续来信并确认发送状态。
