@@ -146,5 +146,6 @@ bandit-report.json
 /scripts/replay_distilled_style_card_ab.py
 /src/tests/test_distilled_style_card_experiment.py
 
-# 本机验收输出和压缩包
-/deliverables/
+# 本机验收压缩包不入库（保留 README 引用的轻量演示视频、截图与报告）
+/deliverables/*.zip
+/deliverables/kb-booking.*

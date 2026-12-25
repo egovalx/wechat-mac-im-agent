@@ -1,0 +1,200 @@
+{
+  "reader": "Apple Vision / synthetic window pixels",
+  "states": [
+    "switch",
+    "pending",
+    "confirmed"
+  ],
+  "frames": [
+    {
+      "title": "林晓",
+      "rows": [
+        [
+          "林晓",
+          0
+        ],
+        [
+          "陈屿",
+          0
+        ]
+      ],
+      "messages": [
+        {
+          "text": "你好呀～ 我想了解一下陶艺体验课",
+          "kind": "text",
+          "self": false
+        },
+        {
+          "text": "你好！你想工作日来，还是周末来？",
+          "kind": "text",
+          "self": true
+        },
+        {
+          "text": "周末有空，下午有课吗？",
+          "kind": "text",
+          "self": false
+        },
+        {
+          "text": "有的，周六和周日下午2点都有课。",
+          "kind": "text",
+          "self": true
+        },
+        {
+          "text": "太好了，我和朋友一起过来②",
+          "kind": "text",
+          "self": false
+        }
+      ]
+    },
+    {
+      "title": "林晓",
+      "rows": [
+        [
+          "林晓",
+          0
+        ],
+        [
+          "陈屿",
+          1
+        ]
+      ],
+      "messages": [
+        {
+          "text": "你好呀～ 我想了解一下陶艺体验课",
+          "kind": "text",
+          "self": false
+        },
+        {
+          "text": "你好！你想工作日来，还是周末来？",
+          "kind": "text",
+          "self": true
+        },
+        {
+          "text": "周末有空，下午有课吗？",
+          "kind": "text",
+          "self": false
+        },
+        {
+          "text": "有的，周六和周日下午2点都有课。",
+          "kind": "text",
+          "self": true
+        },
+        {
+          "text": "太好了，我和朋友一起过来②",
+          "kind": "text",
+          "self": false
+        }
+      ]
+    },
+    {
+      "title": "陈屿",
+      "rows": [
+        [
+          "林晓",
+          0
+        ],
+        [
+          "陈屿",
+          0
+        ]
+      ],
+      "messages": [
+        {
+          "text": "在吗？",
+          "kind": "text",
+          "self": false
+        },
+        {
+          "text": "在的，怎么啦？",
+          "kind": "text",
+          "self": true
+        },
+        {
+          "text": "周六我也有空",
+          "kind": "text",
+          "self": false
+        },
+        {
+          "text": "以后叫我小满",
+          "kind": "text",
+          "self": false
+        }
+      ]
+    },
+    {
+      "title": "陈屿",
+      "rows": [
+        [
+          "林晓",
+          0
+        ],
+        [
+          "陈屿",
+          0
+        ]
+      ],
+      "messages": [
+        {
+          "text": "在吗？",
+          "kind": "text",
+          "self": false
+        },
+        {
+          "text": "在的，怎么啦？",
+          "kind": "text",
+          "self": true
+        },
+        {
+          "text": "周六我也有空",
+          "kind": "text",
+          "self": false
+        },
+        {
+          "text": "以后叫我小满",
+          "kind": "text",
+          "self": false
+        }
+      ]
+    },
+    {
+      "title": "陈屿",
+      "rows": [
+        [
+          "林晓",
+          0
+        ],
+        [
+          "陈屿",
+          0
+        ]
+      ],
+      "messages": [
+        {
+          "text": "在吗？",
+          "kind": "text",
+          "self": false
+        },
+        {
+          "text": "在的，怎么啦？",
+          "kind": "text",
+          "self": true
+        },
+        {
+          "text": "周六我也有空",
+          "kind": "text",
+          "self": false
+        },
+        {
+          "text": "以后叫我小满",
+          "kind": "text",
+          "self": false
+        },
+        {
+          "text": "好呀，以后就叫你小满。",
+          "kind": "text",
+          "self": true
+        }
+      ]
+    }
+  ]
+}

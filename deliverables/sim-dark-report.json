@@ -1,0 +1,244 @@
+{
+  "time": "2026-12-25T03:11:40.594Z",
+  "surface": "local-browser",
+  "reader": "rendered DOM",
+  "model": "offline",
+  "suite": "transport",
+  "view": "904 × 650 · 2×",
+  "cases": [
+    {
+      "name": "启动时跳过历史",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "idle",
+          "intent": "等待新消息"
+        }
+      ],
+      "ms": 389
+    },
+    {
+      "name": "询价与发送确认",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "课程费用"
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 950
+    },
+    {
+      "name": "重复画面不重发",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "打招呼"
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "idle",
+          "intent": "等待新消息"
+        },
+        {
+          "chat": "林晓",
+          "status": "idle",
+          "intent": "等待新消息"
+        }
+      ],
+      "ms": 1305
+    },
+    {
+      "name": "连续来信合并回复",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "到店路线"
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 950
+    },
+    {
+      "name": "未读切换与记忆隔离",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "记录偏好"
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "switch",
+          "intent": "切换到新增未读会话"
+        },
+        {
+          "chat": "陈屿",
+          "status": "pending",
+          "intent": "回忆信息"
+        },
+        {
+          "chat": "陈屿",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "回忆信息"
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 3104
+    },
+    {
+      "name": "白名单外不切换、不回复",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "idle",
+          "intent": "等待新消息"
+        },
+        {
+          "chat": "陌生访客",
+          "status": "idle",
+          "intent": "等待新消息"
+        },
+        {
+          "chat": "陌生访客",
+          "status": "idle",
+          "intent": "等待新消息"
+        }
+      ],
+      "ms": 717
+    },
+    {
+      "name": "群聊不参与自动回复",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "青禾工作室 (6)",
+          "status": "idle",
+          "intent": "等待新消息"
+        },
+        {
+          "chat": "青禾工作室 (6)",
+          "status": "idle",
+          "intent": "等待新消息"
+        }
+      ],
+      "ms": 560
+    },
+    {
+      "name": "垃圾消息与附件拦截",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "blocked",
+          "intent": "垃圾消息"
+        },
+        {
+          "chat": "林晓",
+          "status": "blocked",
+          "intent": "附件待解析"
+        },
+        {
+          "chat": "林晓",
+          "status": "blocked",
+          "intent": "附件待解析"
+        }
+      ],
+      "ms": 734
+    },
+    {
+      "name": "保留手写草稿",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "failed",
+          "intent": "周末陶艺课"
+        }
+      ],
+      "ms": 632
+    },
+    {
+      "name": "发送前切换窗口",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "stale",
+          "intent": "打招呼"
+        }
+      ],
+      "ms": 404
+    },
+    {
+      "name": "生成期间出现新消息",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "stale",
+          "intent": "课程预约"
+        }
+      ],
+      "ms": 412
+    },
+    {
+      "name": "回车未出现气泡时不重试",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "打招呼"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "等待发送确认，未重发"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "等待发送确认，未重发"
+        }
+      ],
+      "ms": 1113
+    }
+  ]
+}

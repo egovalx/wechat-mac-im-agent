@@ -1,0 +1,727 @@
+{
+  "time": "2026-12-25T03:12:16.095Z",
+  "surface": "local-browser",
+  "reader": "rendered DOM",
+  "model": "offline",
+  "suite": "knowledge",
+  "view": "1024 × 768 · 1×",
+  "cases": [
+    {
+      "name": "指代消解 · 课程时长",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "周末陶艺课",
+          "question": "周末有手捏陶课吗？",
+          "query": "周末手捏陶体验课（周六、周日下午）的开课时间是什么时候？",
+          "mode": "answer",
+          "sources": [
+            "周末陶艺课"
+          ],
+          "reply": "周六、周日各有一场手捏陶体验课，下午 2 点开始。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "课程时长",
+          "question": "那它要多久？",
+          "query": "一节手捏陶体验课要上多久？",
+          "mode": "answer",
+          "sources": [
+            "课程时长"
+          ],
+          "reply": "一节手捏陶体验课大约 2 小时。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 1679
+    },
+    {
+      "name": "指代消解 · 烧制周期",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "作品领取",
+          "question": "做好的杯子可以自取吗？",
+          "query": "烧好的作品可以怎么领取或寄送？",
+          "mode": "answer",
+          "sources": [
+            "作品领取"
+          ],
+          "reply": "作品烧好后可以到店自取，也可以安排快递到付。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "作品烧制周期",
+          "question": "那要等多久才能拿到它？",
+          "query": "作品从制作到烧好需要多久？",
+          "mode": "answer",
+          "sources": [
+            "作品烧制周期"
+          ],
+          "reply": "从作品制作完成到烧好，通常需要 10 到 14 天。烧好后会通知你。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": true
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 1658
+    },
+    {
+      "name": "口语询价与人数追问",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "课程费用",
+          "question": "周六去玩手捏陶，人均得花多少呀？",
+          "query": "手捏陶体验课每人多少钱？",
+          "mode": "answer",
+          "sources": [
+            "课程费用"
+          ],
+          "reply": "手捏陶体验课每人 168 元。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "合计费用",
+          "question": "那我们俩呢？",
+          "query": "2 人的课程费用合计多少？",
+          "mode": "answer",
+          "sources": [
+            "课程费用"
+          ],
+          "reply": "每人 168 元，2 人一共 336 元。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 1675
+    },
+    {
+      "name": "费用包含项目",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "费用包含项目",
+          "question": "泥巴和工具是另外收费的吗？",
+          "query": "手捏陶体验课的课费包含什么？",
+          "mode": "answer",
+          "sources": [
+            "费用包含项目"
+          ],
+          "reply": "课费已包含陶泥、工具和一件作品的烧制费。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 958
+    },
+    {
+      "name": "问题纠正 · 切换话题",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "作品烧制周期",
+          "question": "我不是问价格，我是问成品多久能拿？",
+          "query": "作品从制作到烧好需要多久？",
+          "mode": "answer",
+          "sources": [
+            "作品烧制周期"
+          ],
+          "reply": "从作品制作完成到烧好，通常需要 10 到 14 天。烧好后会通知你。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": true
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "作品领取",
+          "question": "它可以寄给我吗？",
+          "query": "烧好的作品可以怎么领取或寄送？",
+          "mode": "answer",
+          "sources": [
+            "作品领取"
+          ],
+          "reply": "作品烧好后可以到店自取，也可以安排快递到付。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 1690
+    },
+    {
+      "name": "多意图 · 费用与路线",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "合计费用",
+          "question": "两位手捏陶一共多少钱，坐地铁哪站下？",
+          "query": "2 人的课程费用合计多少，乘地铁怎么去青禾陶艺，工作室具体地址在哪？",
+          "mode": "answer",
+          "sources": [
+            "课程费用",
+            "到店路线"
+          ],
+          "reply": "每人 168 元，2 人一共 336 元。青禾陶艺在松林路 18 号二楼。地铁到青禾站，从 B 口出来步行约 5 分钟。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 958
+    },
+    {
+      "name": "预约后改期",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "课程预约",
+          "question": "怎么预约体验课？",
+          "query": "怎么预约体验课？",
+          "mode": "answer",
+          "sources": [
+            "课程预约"
+          ],
+          "reply": "预约需要提供想来的日期和人数，余位由老师确认。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": true
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "课程改期",
+          "question": "临时有事想换时间，提前多久说？",
+          "query": "想改期需要提前多久联系？",
+          "mode": "answer",
+          "sources": [
+            "课程改期"
+          ],
+          "reply": "想换上课时间，请至少提前一天联系老师。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 1676
+    },
+    {
+      "name": "无上下文 · 主动澄清",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "需要澄清",
+          "question": "这个要多久？",
+          "query": "这个要多久?",
+          "mode": "clarify",
+          "sources": [],
+          "reply": "你想问的是课程时长、拉坯课时长、釉下彩绘时长，还是作品烧制周期呢？",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 949
+    },
+    {
+      "name": "资料缺失 · 退款",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "资料不足",
+          "question": "周六的课取消能退多少钱？",
+          "query": "周六的课取消能退多少钱?",
+          "mode": "missing",
+          "sources": [],
+          "reply": "具体的退款规则还需要确认，我暂时没法确定能退多少。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 954
+    },
+    {
+      "name": "不承诺实时余位",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "资料不足",
+          "question": "这周六还剩几个名额？",
+          "query": "这周六还剩几个名额?",
+          "mode": "missing",
+          "sources": [],
+          "reply": "我这里看不到实时余位，需要向老师确认一下。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 963
+    },
+    {
+      "name": "多课程隔离 · 拉坯询价与时长",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "拉坯体验课",
+          "question": "拉坯体验课多少钱？",
+          "query": "拉坯体验课（周六、周日上午）的开课时间和费用是多少？",
+          "mode": "answer",
+          "sources": [
+            "拉坯体验课"
+          ],
+          "reply": "拉坯体验课周六、周日上午 10 点开课，每人 228 元，包含拉坯机使用、陶泥、基础修坯指导和 1 件作品烧制。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "合计费用",
+          "question": "那我们三个人一共多少？",
+          "query": "3 人的拉坯体验课合计多少？",
+          "mode": "answer",
+          "sources": [
+            "拉坯体验课"
+          ],
+          "reply": "每人 228 元，3 人一共 684 元。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "拉坯课时长",
+          "question": "那它要上多久？",
+          "query": "一节拉坯体验课要上多久？",
+          "mode": "answer",
+          "sources": [
+            "拉坯课时长"
+          ],
+          "reply": "一节拉坯体验课大约 2.5 小时，包含练泥、拉坯成型和收尾整理。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 2410
+    },
+    {
+      "name": "多课程隔离 · 釉下彩绘与时长",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "合计费用",
+          "question": "釉下彩绘课我们俩一共多少钱？",
+          "query": "2 人的釉下彩绘课合计多少？",
+          "mode": "answer",
+          "sources": [
+            "釉下彩绘课"
+          ],
+          "reply": "每人 128 元，2 人一共 256 元。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "釉下彩绘时长",
+          "question": "那要上多久？",
+          "query": "一节釉下彩绘课要上多久？",
+          "mode": "answer",
+          "sources": [
+            "釉下彩绘时长"
+          ],
+          "reply": "一节釉下彩绘课大约 1.5 小时。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 1685
+    },
+    {
+      "name": "营业时间 · 不误答开课时间",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "营业时间",
+          "question": "你们周几休息，几点关门？",
+          "query": "工作室的营业时间和公休日是什么时候？",
+          "mode": "answer",
+          "sources": [
+            "营业时间"
+          ],
+          "reply": "青禾陶艺周三至周日 10:00 至 19:00 营业，周一、周二闭店公休。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "营业时间",
+          "question": "周三开门吗？",
+          "query": "工作室的营业时间和公休日是什么时候？",
+          "mode": "answer",
+          "sources": [
+            "营业时间"
+          ],
+          "reply": "青禾陶艺周三至周日 10:00 至 19:00 营业，周一、周二闭店公休。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 1680
+    },
+    {
+      "name": "否定前提 · 工作日没空问周末",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "周末陶艺课",
+          "question": "我工作日没空，周六下午有手捏陶课吗？",
+          "query": "周末手捏陶体验课（周六、周日下午）的开课时间是什么时候？",
+          "mode": "answer",
+          "sources": [
+            "周末陶艺课"
+          ],
+          "reply": "周六、周日各有一场手捏陶体验课，下午 2 点开始。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 960
+    },
+    {
+      "name": "零基础区别与着装携带",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "零基础与课程区别",
+          "question": "零基础适合哪种，手捏和拉坯有什么区别？",
+          "query": "零基础适合上哪种陶艺课，手捏陶、拉坯和彩绘有什么区别？",
+          "mode": "answer",
+          "sources": [
+            "零基础与课程区别"
+          ],
+          "reply": "三门体验课都适合零基础，老师全程手把手教学。手捏陶自由度高、容易做异形杯盘；拉坯用转盘成型，更适合对称圆器；釉下彩绘则直接在素坯上绘画。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "着装与随身物品",
+          "question": "来上课需要带什么，穿什么衣服？",
+          "query": "来上陶艺课需要带什么，穿衣服和指甲有什么建议？",
+          "mode": "answer",
+          "sources": [
+            "着装与随身物品"
+          ],
+          "reply": "工作室提供围裙、毛巾和全部工具，不需要自带材料。建议剪短指甲，穿耐脏、方便挽袖的宽松衣服，长发可以带根皮筋。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 1687
+    },
+    {
+      "name": "年龄亲子与宠物饮食规定",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "年龄与亲子说明",
+          "question": "小朋友几岁可以参加？",
+          "query": "小朋友可以参加吗，各课程有年龄限制吗？",
+          "mode": "answer",
+          "sources": [
+            "年龄与亲子说明"
+          ],
+          "reply": "手捏陶和釉下彩绘 6 岁以上可独立参加，6 岁以下建议由 1 位家长陪同制作；拉坯体验课涉及电动转盘，建议 10 岁以上参加。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "宠物与饮食规定",
+          "question": "店里可以带宠物和自带奶茶吗？",
+          "query": "店里可以带宠物或外带饮品食物吗？",
+          "mode": "answer",
+          "sources": [
+            "宠物与饮食规定"
+          ],
+          "reply": "工作室提供免费花茶和白开水，可以自带密封杯饮品；为了保护待干陶坯，请勿在操作台吃零食，且暂不接待携带宠物入内。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 1682
+    },
+    {
+      "name": "作品保管与烧裂补救",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "作品保管与开裂说明",
+          "question": "作品烧好了没空去拿能保管多久？烧裂了怎么办？",
+          "query": "烧好的作品可以免费寄存多久，如果烧裂了怎么办？",
+          "mode": "answer",
+          "sources": [
+            "作品保管与开裂说明"
+          ],
+          "reply": "烧好通知后免费保管 30 天，逾期未取会再联系确认。手工陶艺在高温烧制中存在极小概率开裂或变形，如因窑烧导致无法使用，可免费补做 1 次同款体验。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": true
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 959
+    },
+    {
+      "name": "反答非所问 · 停车位与打折",
+      "pass": true,
+      "steps": [
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "资料不足",
+          "question": "停车位在哪？",
+          "query": "停车位在哪?",
+          "mode": "missing",
+          "sources": [],
+          "reply": "停车和车位情况我这边没有准确信息，需要再确认一下。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        },
+        {
+          "chat": "林晓",
+          "status": "pending",
+          "intent": "资料不足",
+          "question": "两位能打折吗？",
+          "query": "两位能打折吗?",
+          "mode": "missing",
+          "sources": [],
+          "reply": "目前是否有优惠或折扣我这边不确定，需要向老师确认一下。",
+          "calls": 0,
+          "tokens": 0,
+          "verbatim": false
+        },
+        {
+          "chat": "林晓",
+          "status": "confirmed",
+          "intent": "已看到本人新气泡"
+        }
+      ],
+      "ms": 1668
+    }
+  ]
+}
