@@ -1,0 +1,197 @@
+# 知回 · 个人微信自动回复 AI Agent 技术架构文档
+
+## 1. 架构总览与设计原则
+
+**知回**（入口 `run_agent.py`）是一个面向 macOS 个人微信私聊的自动化回复 AI Agent。它在复用上游 `wechat-mac-rpa` 窗口感知、会话列表点击与系统自动化基础能力的同时，独立构建了完整的**消息路由、两阶段知识库检索、长短期记忆、安全发送状态机**以及**1:1 隔离模拟微信测试体系**。
+
+核心设计原则：
+
+- **双面同核**：真实微信桌面模式（`watch`）与本地隔离模拟微信（`sim`）共用同一套 `Monitor → Agent → Knowledge → Memory → PrivateSender` 核心链路，仅替换底层 `SystemAutomation` 适配器。
+- **默认保守（Fail-Closed）**：默认只生成草稿不发送；真机发送需双重显式开关（`AGENT_ALLOW_SEND=1` + `--send`）；任何标题歧义、草稿残留、窗口切换、新消息插队或数值幻觉均直接中止发送。
+- **配置与密钥解耦**：所有 API Key、模型名、Token 上限、白名单、垃圾词、知识库路径与布局参数均通过 `.env` 注入，源码零硬编码；各云端供应商严格绑定各自官方 Endpoint 与专属密钥，无跨供应商回退。
+- **精准防「答非所问」**：云端采用「先检索改写、再基于命中原文生成」的两阶段模式，辅以本地精确算账、原文保真（`verbatim`）、数值单位核验与缺失事实分流拦截。
+
+---
+
+## 2. 系统分层架构图
+
+```mermaid
+flowchart TD
+    subgraph Entry["入口层 (CLI / 原生启动器)"]
+        CLI["run_agent.py\n(watch / sim / web / demo / doctor / forget)"]
+        CMD["启动模拟微信.command / 启动云端模拟微信.command"]
+        SWIFT["scripts/simulator.swift\n(macOS AppKit + WKWebView 双窗口)"]
+    end
+
+    subgraph Surface["双运行面适配层"]
+        subgraph Live["真实 macOS 微信桌面面"]
+            CAP["BotPerceptionPipeline + VisionClient\n(窗口截图 + 视觉 OCR)"]
+            CTRL["DesktopControls\n(Quartz 点击 + AppleScript)"]
+            TITLE["chat_title.py\n(标题栏像素裁剪 + Vision OCR 复核)"]
+        end
+        subgraph Sim["隔离模拟微信测试面 (127.0.0.1)"]
+            SIMSRV["src/agent/simulator.py\n(FastAPI + WebSocket /pair & /session)"]
+            SIMUI["src/agent/sim/*\n(1:1 Mac 微信 4.x UI + 抓取控制台)"]
+            TAB["TabControls + TabSender\n(内存剪贴板 + DOM 隔离操作)"]
+        end
+    end
+
+    subgraph Core["核心编排与状态机层"]
+        MON["src/agent/monitor.py\nMonitor (基线/增量对齐/防重/未读切换/发前复核/发送确认)"]
+        SND["src/agent/sender.py\nPrivateSender (精确标题校验/草稿保护/禁止误清)"]
+    end
+
+    subgraph Brain["决策、知识与记忆层"]
+        ENG["src/agent/engine.py\nAgent + LanguageModel / offline"]
+        KB["src/agent/knowledge.py\n检索/多课程隔离/算账/数值核验/时钟"]
+        MEM["src/agent/memory.py\nMemory (SQLite 按会话隔离近况 + 长期偏好)"]
+        PROV["src/agent/providers.py\n多供应商路由 (qwen/deepseek/minimax/glm/kimi/custom)"]
+        CFG["src/agent/settings.py\nSettings (.env 配置加载与校验)"]
+    end
+
+    subgraph Data["数据与外部服务"]
+        JSON["config/agent_demo.json 或 AGENT_KNOWLEDGE"]
+        DB["data/agent/preview.db | live.db | :memory:"]
+        LLM["OpenAI 兼容云端大模型 API"]
+    end
+
+    CMD --> CLI
+    CLI --> SWIFT
+    SWIFT --> SIMSRV
+    CLI --> Live
+    CLI --> SIMSRV
+    SIMSRV <--> SIMUI
+    SIMSRV --> TAB
+
+    CAP --> MON
+    TAB --> MON
+    MON --> ENG
+    MON --> SND
+    SND --> CTRL
+    SND --> TAB
+    CTRL --> TITLE
+
+    ENG --> KB
+    ENG --> MEM
+    ENG --> PROV
+    ENG --> CFG
+    KB --> JSON
+    MEM --> DB
+    PROV --> LLM
+```
+
+---
+
+## 3. 核心模块职责与代码映射
+
+| 层次 | 模块路径 | 核心职责 |
+| --- | --- | --- |
+| **CLI 入口** | `run_agent.py` | 统一提供 `watch`（真机监听）、`sim`（双窗口/浏览器模拟微信）、`web`（单页调试台）、`demo`（命令行演示）、`doctor`（权限与配置检查）、`forget`（按联系人清记忆） |
+| **配置与供应商** | `src/agent/settings.py`<br>`src/agent/providers.py` | 读取 `.env` 与 `.env.example` 默认值，校验范围与白名单；按 `AGENT_PROVIDER` 隔离路由至通义千问、DeepSeek、MiniMax、智谱 GLM、Kimi 或自定义兼容端点，并适配各家 `max_tokens` / `reasoning_effort` / `response_format` 参数 |
+| **真机桌面适配** | `src/agent/desktop.py`<br>`src/action/chat_title.py` | 封装 macOS 屏幕录制/辅助功能权限检查、文件锁（`watch.lock`）防多开、临时截图隔离清理、`VisionClient` 截图识别（未知方向强制标为 `unknown`），以及基于 Quartz 的窗口内安全点击 |
+| **会话状态机** | `src/agent/monitor.py` | 管理每会话消息基线与增量尾部对齐（`appended()`），过滤群聊/服务号/重名/截断标题，合并连续来信，检测侧栏新增未读并切换（`_switch_to_new`），发送前二次截图复核（`stale`），以及基于规范化文本比对的本人新气泡确认（`pending → confirmed`） |
+| **保守发送器** | `src/agent/sender.py` | 继承上游 `WeChatMessageSender`，强化三项安全策略：粘贴/回车前严格精确匹配私聊标题；聚焦输入框后先校验是否已有手写草稿，有则立即中止；内容不一致时拒绝自动清空重试 |
+| **决策引擎** | `src/agent/engine.py` | 前置拦截（白名单、非文本附件、超长/空白、垃圾词、验证码/转账/密钥等敏感词、重复事件 ID）；调度时钟查询、知识检索、模型生成、原文保真与数值/越权护栏 |
+| **知识库与算账** | `src/agent/knowledge.py`<br>`config/agent_demo.json` | 校验并加载 JSON 知识库（示例库含 22 条青禾陶艺多课程与运营资料）；实现否定前提剥离、缺失事实拦截、离线多课程隔离检索、人数解析（`count()`）、本地精确算账（`estimate()`）与回复数值核验（`measurements()`） |
+| **长短期记忆** | `src/agent/memory.py` | 基于 SQLite 按 `chat` 严格隔离存储：保留最近 200 轮记录（按 `AGENT_HISTORY_TURNS` 取近况），仅 `demo` 与 `confirmed` 状态回复会作为已答历史；通过 `learn()` 仅从对方明确陈述中抽取称呼/偏好/备注 |
+| **隔离模拟器** | `src/agent/simulator.py`<br>`src/agent/native.py`<br>`src/agent/sim/*`<br>`scripts/simulator.swift` | 仅绑定 `127.0.0.1` 的 FastAPI + WebSocket 服务，提供 `/pair/{role}/{room}` 双窗口桥接、`/session` 状态机驱动与只读 `/knowledge`；前端 1:1 复刻 Mac 微信 4.x 浅色/深色界面，控制台支持手动注入、资料查阅、12 项收发回归与 18 组 30 轮知识库自动化测试 |
+
+---
+
+## 4. 端到端消息处理与发送确认时序
+
+```mermaid
+sequenceDiagram
+    participant UI as 微信窗口 / 模拟微信
+    participant Mon as Monitor
+    participant Ag as Agent & Knowledge
+    participant Mem as SQLite Memory
+    participant LLM as 云端模型 (可选)
+    participant Snd as PrivateSender
+
+    UI->>Mon: 1. 感知帧 (标题 / 侧栏未读 / 可见气泡)
+    Mon->>Mon: 2. 校验私聊白名单与非歧义标题
+    Mon->>Mon: 3. 与上次基线对齐，提取连续新增对方消息
+    Mon->>Ag: 4. 构造 Event(sha256_tail_id, chat, text)
+    Ag->>Ag: 5. 前置拦截 (垃圾词/附件/敏感词/重复ID)
+    Ag->>Mem: 6. 读取当前联系人 facts 与近期已确认 history
+
+    alt 命中系统时钟
+        Ag->>Ag: 本地时钟直接返回日期/时间
+    else 命中 unavailable 或无关域外词
+        Ag->>Ag: 本地拦截，返回对应缺失确认话术 (0 次模型调用)
+    else 云端两阶段检索 + 生成
+        Ag->>LLM: 7a. Plan 阶段 (来信 + 历史 + 资料目录)
+        LLM-->>Ag: 返回 {query, mode, titles[<=3]} 并校验合法性
+        Ag->>Ag: 7b. 本地算账 estimate() + 判断 verbatim
+        opt 非 verbatim 且 mode == answer/chat
+            Ag->>LLM: 7c. Generate 阶段 (独立问题 + 命中原文 + 核算)
+            LLM-->>Ag: 返回 {intent, reply}
+            Ag->>Ag: 7d. 数值单位核验 measurements() & 越权承诺拦截
+        end
+    end
+
+    Ag->>Mem: 8. 写入 turns(status=draft/review) 与 facts
+    Ag-->>Mon: 返回 Decision
+
+    opt 开启发送且 status == draft
+        Mon->>UI: 9. 刷新二次复核帧 (recheck)
+        alt 窗口切换或消息变化
+            Mon->>Mem: 标记 status=stale，取消发送
+        else 画面一致
+            Mon->>Mem: 标记 status=pending
+            Mon->>Snd: 10. 校验标题 + 空草稿检查 + 粘贴 + 回车
+            Snd->>UI: 写入输入框并发送
+            UI-->>Mon: 下一轮帧出现匹配本人新气泡 (compact 规范化比对)
+            Mon->>Mem: 更新 status=confirmed
+        end
+    end
+```
+
+---
+
+## 5. 知识库检索与反「答非所问」机制
+
+为避免大模型幻觉或离线关键词误触发导致答非所问，项目采用 **四道防线**：
+
+1. **前置范围与否定前提处理（`knowledge.py`）**：
+   - `current_question()` 先剥离「我不是问……」「我工作日没空……」等否定/排除背景，避免把前提误判为提问目标。
+   - 明确缺失的业务事实（实时余位、退款金额、停车位、折扣优惠、发票、具体运费、工作日排课）与明显域外问题（天气、股票、代码等）在本地直接拦截，返回对应分类的确认话术，不调用模型、不胡乱套用其他条目。
+2. **两阶段受限检索（`engine.py`）**：
+   - **Stage 1（Planner）**：仅将 `{title: question}` 紧凑目录与近期历史交给模型，要求输出独立改写问句 `query`、意图模式 `mode`（`answer` / `clarify` / `missing` / `chat` / `review`）以及至多 3 个严格来自目录键的 `titles`；格式或标题非法时允许自修复一次，仍无效则中止。
+   - **Stage 2（Generator）**：仅将命中的原文条目与本地算账结果传入，并清空无关历史上下文（`历史: []`），防止上轮话题串入本轮回答。
+3. **多课程隔离与本地算账（`knowledge.py`）**：
+   - 知识库支持多门带 `unit_price` 与 `duration` 的课程（如手捏陶 168 元/2h、拉坯 228 元/2.5h、釉下彩绘 128 元/1.5h）。
+   - 多轮追问（如「那我们三个人一共多少？」「那它要上多久？」）按最近确认的课程主题隔离算账与时长，不串台；人数解析支持中文数字、口语（「我俩」「我和朋友」「一家三口」）并排除序数词（「第二位老师」）。
+4. **原文保真与数值/越权守卫（`engine.py`）**：
+   - 标记 `verbatim: true` 的高敏感条目（如预约方式、烧制周期起点、作品保管与开裂补救、团建包场）在命中后直接引用审定原文，杜绝模型擅自改写时间起点或承诺「代为提交预约」。
+   - 生成文本在发出前经 `measurements()` 提取金额、天数、小时、分钟、百分比、件数、年龄等数量单位，若出现资料与核算之外的未支持数值，或出现「已预约成功/已留位/已退款」等越权承诺，直接拦截转人工（`review`）。
+
+---
+
+## 6. 长短期记忆与数据隔离
+
+- **按运行模式分库**：真机草稿写 `data/agent/preview.db`，真机实发写 `data/agent/live.db`，模拟与演示使用纯内存 `:memory:`。
+- **按联系人隔离**：`contacts(chat PRIMARY KEY, facts)` 与 `turns(id, chat, event, question, answer, status)` 均以 `chat` 严格分片，单联系人滚动保留最近 200 条。
+- **防未确认污染**：`Memory.context()` 查询历史时，仅将 `status IN ('demo', 'confirmed')` 的回复视为已发内容，草稿/失败/待确认轮次向模型呈现为空答复，避免模型把未发出的草稿当成既成事实。
+- **显式长期偏好**：`learn()` 仅从对方主动陈述的称呼、偏好、备注中提取结构化事实，自动过滤疑问句（「记住我名字了吗」「我喜欢什么」），绝不从模型生成的回复中反向学习。
+
+---
+
+## 7. 隔离模拟微信与自动化验证体系
+
+模拟器在设计上与真实桌面完全隔离：
+
+- **网络与权限边界**：FastAPI 仅监听 `127.0.0.1`，开启 `TrustedHostMiddleware`、严格 `Content-Security-Policy` 与 WebSocket 同源 `Origin` 校验；页面无法开启云端模式或读写本地配置；`TabControls` 禁用 `capture_screen` / `send_keys` / 系统剪贴板，所有粘贴复制均在 Python 内存完成。
+- **双独立窗口架构**：`scripts/simulator.swift` 通过 AppKit + `WKWebView`（非持久化存储）拉起两个独立原生窗口——左侧为 1:1 复刻 Mac 微信 4.x（浅色纯白底板与深色分层炭灰）的纯聊天窗，右侧为抓取控制台，二者通过服务端 `/pair/{role}/{room}` WebSocket 通信。
+- **三层自动化验证**：
+  1. **单元测试（`pytest`，81 项）**：覆盖路由拦截、多供应商隔离、多课程算账、OCR 空格容错确认、发前复核与模拟协议安全。
+  2. **浏览器端到端回归（`scripts/verify_simulator.py`）**：在独立 Playwright Chromium 上下文中运行 12 项收发状态机测试（浅色/深色）与 18 组 30 轮知识库问答测试（离线与云端同套断言）。
+  3. **像素级 Apple Vision OCR 实测（`--ocr --scale 2`）**：不读取 DOM，直接对 2× Retina 模拟微信截图执行标题栏分割、红点未读检测、气泡连通域定位与 Apple Vision OCR，完整跑通 `switch → pending → confirmed` 闭环。
+
+---
+
+## 8. 已知边界与扩展方向
+
+- **真机感知边界**：macOS 微信无稳定底层用户 ID，界面识别受重名备注、窗口遮挡、快速滚屏与客户端大改版影响；可通过 `AGENT_LAYOUT` 自定义窗口比例参数适配不同版本。
+- **多模态扩展**：当前自动回复限定文本消息，语音/文件/图片占位符在前置阶段拦截；扩展方案见 [验收与扩展说明](agent-acceptance.md)（本地转写语音、隔离解析受支持文档、图片敏感信息脱敏后按需 OCR，均复用现有 `Event`、去重与审核链路）。
