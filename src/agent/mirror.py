@@ -191,15 +191,18 @@ class MirrorBridge:
                         frame.window_rect, frame.scale_factor, automation=ctrl
                     ).click_item(row)
 
+            if not want_switch:
+                self.monitor.badges = None
+                self.monitor.selected = None
+            elif not self._live_switch or not was_live:
+                # Immediately capture a baseline frame so the very first new unread badge switches right away
+                self._force_refresh = True
             self._live_send = True
             self._live_switch = want_switch
             self.agent.cfg = replace(self.agent.cfg, allow_send=True)
             self.monitor.sender = sender
             self.monitor.refresh = refresh
             self.monitor.switch = switch_fn
-            if not want_switch:
-                self.monitor.badges = None
-                self.monitor.selected = None
             if not was_live:
                 self._push_event_locked(
                     "模式切换",
@@ -381,6 +384,8 @@ class MirrorBridge:
                 decision=dec_dict,
             )
         elif decision.status == "confirmed":
+            if self._live_switch:
+                self._force_refresh = True
             self._push_event_locked(
                 "已确认",
                 f"{chat_name} · 已在真机微信确认发出",
