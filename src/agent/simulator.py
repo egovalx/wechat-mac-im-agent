@@ -393,6 +393,13 @@ def simulator_app(*, llm=False, mirror=None):
         mirror.clear_mirror()
         return mirror.state_snapshot()
 
+    @app.post("/mirror/open-permission")
+    def mirror_open_permission():
+        if mirror is None:
+            raise HTTPException(404, "当前未开启真机镜像模式")
+        mirror.open_screen_permission()
+        return {"ok": True}
+
     pairs: dict[tuple[str, str], WebSocket] = {}
 
     @app.websocket("/pair/{role}/{room}")

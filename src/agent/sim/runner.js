@@ -636,6 +636,7 @@ async function pollMirror(){
     const snap=await kbApi('/mirror/state');
     mirrorPaused=Boolean(snap.paused);
     $('#mirrorStatus').textContent=snap.error||snap.status||'真机只读镜像运行中';
+    $('#mirrorPermBtn').hidden=!snap.permission_missing;
     $('#mirrorPause').textContent=mirrorPaused?'恢复同步':'暂停同步';
     whitelistContacts=snap.contacts||[];
     whitelistCandidates=snap.candidates||[];
@@ -660,6 +661,12 @@ async function pollMirror(){
 }
 $('#mirrorPause').onclick=async()=>{
   try{await kbApi('/mirror/pause',{paused:!mirrorPaused});await pollMirror();}catch(err){log('异常',err.message,'red');}
+};
+$('#mirrorPermBtn').onclick=async()=>{
+  try{
+    await kbApi('/mirror/open-permission',{});
+    log('权限','已打开系统「屏幕录制」设置，勾选终端后重开即可生效');
+  }catch(err){log('异常',err.message,'red');}
 };
 $('#mirrorAddWl').onsubmit=async e=>{
   e.preventDefault();

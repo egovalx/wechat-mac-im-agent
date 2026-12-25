@@ -62,6 +62,7 @@ class MirrorBridge:
         self.version = 0
         self.status_text = "等待读取真机微信窗口…"
         self.last_error = ""
+        self.permission_missing = False
         self.active_chat = ""
         # Ordered chat state mirrored to simulator: name -> dict
         self._chats: dict[str, dict] = {}
@@ -269,6 +270,7 @@ class MirrorBridge:
                 "paused": self._paused,
                 "status": self.status_text,
                 "error": self.last_error,
+                "permission_missing": self.permission_missing,
                 "active": self.active_chat,
                 "items": ordered,
                 "events": list(self._events[:40]),
@@ -298,6 +300,19 @@ class MirrorBridge:
         reader._api_client = VisionClient(self.cfg)
         return reader
 
+    @staticmethod
+    def open_screen_permission() -> bool:
+        import subprocess
+        import Quartz
+
+        Quartz.CGRequestScreenCaptureAccess()
+        subprocess.Popen(
+            ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return True
+
     def _run_loop(self) -> None:
         import Quartz
         from wechat_reader.capture_lease import CaptureBusy, CaptureLease
@@ -305,17 +320,18 @@ class MirrorBridge:
         logging.disable(logging.WARNING)
         logging.getLogger("wechat_reader").setLevel(logging.CRITICAL)
         if self._reader_factory is None and not Quartz.CGPreflightScreenCaptureAccess():
-            Quartz.CGRequestScreenCaptureAccess()
             with self._lock:
-                self.last_error = "未授予「屏幕录制」权限：请在 系统设置 → 隐私与安全性 → 屏幕录制 勾选「终端」后重新启动"
+                self.permission_missing = True
+                self.last_error = "未授予「屏幕录制」权限：点击右侧按钮前往系统设置勾选「终端」后重开即可"
                 self.status_text = self.last_error
                 self._push_event_locked("权限提示", self.last_error, tone="amber")
                 self.version += 1
             while not self._stop.is_set() and not Quartz.CGPreflightScreenCaptureAccess():
-                self._stop.wait(3.0)
+                self._stop.wait(2.5)
             if self._stop.is_set():
                 return
             with self._lock:
+                self.permission_missing = False
                 self.last_error = ""
                 self.status_text = "屏幕录制权限已就绪，正在读取真机微信…"
                 self.version += 1

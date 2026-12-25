@@ -49,14 +49,37 @@ final class Windows: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDo
             edit.addItem(withTitle:label,action:Selector(selector),keyEquivalent:key)
         }
         let windows=group("窗口")
+        windows.addItem(withTitle:"恢复全部窗口",action:#selector(showAll),keyEquivalent:"0").target=self
         windows.addItem(withTitle:"显示模拟微信",action:#selector(showChat),keyEquivalent:"1").target=self
         windows.addItem(withTitle:"显示抓取控制台",action:#selector(showDesk),keyEquivalent:"2").target=self
         windows.addItem(withTitle:"隐藏抓取控制台",action:#selector(hideDesk),keyEquivalent:"3").target=self
+        windows.addItem(.separator())
+        NSApp.windowsMenu=windows
         NSApp.mainMenu=root
     }
-    @objc func showChat(){chat.makeKeyAndOrderFront(nil)}
-    @objc func showDesk(){desk.makeKeyAndOrderFront(nil)}
-    @objc func hideDesk(){desk.orderOut(nil);showChat()}
+    private func restore(_ w:NSWindow){
+        if w.isMiniaturized { w.deminiaturize(nil) }
+        w.makeKeyAndOrderFront(nil)
+    }
+    @objc func showAll(){
+        restore(desk)
+        restore(chat)
+        NSApp.activate(ignoringOtherApps:true)
+    }
+    @objc func showChat(){restore(chat);NSApp.activate(ignoringOtherApps:true)}
+    @objc func showDesk(){restore(desk);NSApp.activate(ignoringOtherApps:true)}
+    @objc func hideDesk(){desk.orderOut(nil);restore(chat)}
+
+    func applicationShouldHandleReopen(_ sender:NSApplication, hasVisibleWindows flag:Bool)->Bool {
+        if !flag || chat.isMiniaturized || desk.isMiniaturized {
+            restore(desk)
+            restore(chat)
+        } else {
+            chat.makeKeyAndOrderFront(nil)
+        }
+        NSApp.activate(ignoringOtherApps:true)
+        return true
+    }
 
     func applicationDidFinishLaunching(_ note:Notification) {
         menu()

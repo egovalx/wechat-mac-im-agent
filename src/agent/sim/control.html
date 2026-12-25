@@ -34,7 +34,10 @@
     <div id="mirrorBar" class="mirror-bar" hidden>
       <div class="mirror-top">
         <span id="mirrorStatus">等待读取真机微信窗口…</span>
-        <button id="mirrorPause" type="button">暂停同步</button>
+        <div class="mirror-btns">
+          <button id="mirrorPermBtn" type="button" class="primary" hidden>前往开启权限 ↗</button>
+          <button id="mirrorPause" type="button">暂停同步</button>
+        </div>
       </div>
       <form id="mirrorAddWl" class="mirror-wl-form">
         <input id="mirrorWlInput" type="text" placeholder="输入真机私聊完整备注名，随时加入白名单…" maxlength="64">
