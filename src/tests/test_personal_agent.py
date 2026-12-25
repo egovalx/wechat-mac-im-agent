@@ -499,3 +499,40 @@ def test_private_sender_clicks_wechat_send_button_on_desktop(monkeypatch):
     # Exact center of WeChat 4.x bottom-right Send button: (335+1163-39, 33+756-30) = (1459, 759)
     auto.click_at.assert_called_once_with(1459, 759)
     auto.run_applescript.assert_not_called()
+
+
+def test_private_sender_verify_reads_ax_value_and_falls_back_cleanly():
+    from src.action.system_automation import MacOSSystemAutomation
+    from src.agent import sender as sender_mod
+
+    # 1. Direct AXFocusedUIElement AXValue succeeds without needing clipboard copy
+    auto = Mock(spec=MacOSSystemAutomation)
+    auto.run_applescript.return_value = (0, "你好呀！有什么可以帮你的吗？😊\n", "")
+    ps = PrivateSender(automation=auto)
+    text, v_rc, p_rc = ps._verify()
+    assert (text, v_rc, p_rc) == ("你好呀！有什么可以帮你的吗？😊", 0, 0)
+    assert auto.run_applescript.call_count == 1
+    auto.get_clipboard_text.assert_not_called()
+
+    # 2. When AXValue is empty, falls back to Edit menu (复制/拷贝/全部选择/CmdChar) -> clipboard
+    auto2 = Mock(spec=MacOSSystemAutomation)
+    auto2.run_applescript.side_effect = [(0, "\n", ""), (0, "", "")]
+    auto2.get_clipboard_text.return_value = (True, "回复内容")
+    ps2 = PrivateSender(automation=auto2)
+    text2, v_rc2, p_rc2 = ps2._verify()
+    assert (text2, v_rc2, p_rc2) == ("回复内容", 0, 0)
+    assert auto2.run_applescript.call_count == 2
+    menu_script = auto2.run_applescript.call_args_list[1].args[0]
+    assert "全部选择" in menu_script and "复制" in menu_script and "AXMenuItemCmdChar" in menu_script
+    assert "whose name is in" not in menu_script
+
+    # 3. After paste, if menu verify still yields empty, retries keycode fallback and reads clipboard
+    auto3 = Mock(spec=MacOSSystemAutomation)
+    auto3.run_applescript.side_effect = [(0, "", ""), (0, "", ""), (0, "", ""), (0, "", "")]
+    auto3.get_clipboard_text.side_effect = [(True, ""), (True, "二次回读成功")]
+    ps3 = PrivateSender(automation=auto3)
+    ps3._read_chat_title = Mock(return_value="测试1")
+    ps3._paste(0.3, "测试1")
+    text3, v_rc3, p_rc3 = ps3._verify()
+    assert (text3, v_rc3, p_rc3) == ("二次回读成功", 0, 0)
+    assert sender_mod._VERIFY_KEYCODE_FALLBACK_SCRIPT in [c.args[0] for c in auto3.run_applescript.call_args_list]

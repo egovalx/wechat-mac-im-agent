@@ -91,12 +91,14 @@ class TabControls(SystemAutomation):
             'keystroke "v" using command down' in script
             or "key code 9 using command down" in script
             or 'menu item "粘贴"' in script
+            or '"粘贴"' in script
         ):
             done = self.request("paste", text=self.clip)
         elif (
             'keystroke "c" using command down' in script
             or "key code 8 using command down" in script
             or 'menu item "拷贝"' in script
+            or '"复制"' in script
         ):
             selection = self.request("copy")
             done = isinstance(selection, str)

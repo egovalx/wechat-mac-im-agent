@@ -1,5 +1,6 @@
 """Conservative send policy shared between desktop and isolated test surfaces."""
 
+import logging
 import time
 
 from wechat_reader.utils.chat_utils import _is_group_chat_name
@@ -9,6 +10,214 @@ from src.action.system_automation import MacOSSystemAutomation
 
 from .whitelist import contact_key
 
+_logger = logging.getLogger("src.message_sender")
+
+_AX_READ_COMPOSER_SCRIPT = '''
+    tell application "System Events"
+        tell process "WeChat"
+            if not frontmost then return ""
+            try
+                set fe to value of attribute "AXFocusedUIElement"
+                set r to (value of attribute "AXRole" of fe) as text
+                if r is in {"AXTextArea", "AXTextField"} then
+                    set v to value of attribute "AXValue" of fe
+                    if v is not missing value then
+                        set ph to ""
+                        try
+                            set phVal to value of attribute "AXPlaceholderValue" of fe
+                            if phVal is not missing value then set ph to phVal as text
+                        end try
+                        set txt to v as text
+                        if txt is not ph then return txt
+                    end if
+                end if
+            end try
+            return ""
+        end tell
+    end tell
+'''
+
+_VERIFY_MENU_SCRIPT = '''
+    tell application "System Events"
+        tell process "WeChat"
+            if not frontmost then error "WeChat is not frontmost"
+            set didSelect to false
+            set didCopy to false
+            set editMenu to missing value
+            try
+                repeat with mbi in (every menu bar item of menu bar 1)
+                    try
+                        set mbName to name of mbi
+                        if mbName is in {"编辑", "編輯", "Edit"} then
+                            set editMenu to menu 1 of mbi
+                            exit repeat
+                        end if
+                    end try
+                end repeat
+            end try
+            if editMenu is not missing value then
+                repeat with mi in (every menu item of editMenu)
+                    set nm to ""
+                    try
+                        set v to name of mi
+                        if v is not missing value then set nm to v as text
+                    end try
+                    set ch to ""
+                    try
+                        set v to value of attribute "AXMenuItemCmdChar" of mi
+                        if v is not missing value then set ch to v as text
+                    end try
+                    set mods to -1
+                    try
+                        set v to value of attribute "AXMenuItemCmdModifiers" of mi
+                        if v is missing value then
+                            set mods to 0
+                        else
+                            set mods to v
+                        end if
+                    end try
+                    if (nm is in {"全选", "全部选择", "选择全部", "全選", "全部選擇", "Select All"}) or ((ch is "A" or ch is "a") and mods is 0) then
+                        try
+                            click mi
+                            set didSelect to true
+                        end try
+                        exit repeat
+                    end if
+                end repeat
+            end if
+            if not didSelect then
+                keystroke "a" using command down
+            end if
+            delay 0.15
+            if editMenu is not missing value then
+                repeat with mi in (every menu item of editMenu)
+                    set nm to ""
+                    try
+                        set v to name of mi
+                        if v is not missing value then set nm to v as text
+                    end try
+                    set ch to ""
+                    try
+                        set v to value of attribute "AXMenuItemCmdChar" of mi
+                        if v is not missing value then set ch to v as text
+                    end try
+                    set mods to -1
+                    try
+                        set v to value of attribute "AXMenuItemCmdModifiers" of mi
+                        if v is missing value then
+                            set mods to 0
+                        else
+                            set mods to v
+                        end if
+                    end try
+                    if (nm is in {"复制", "拷贝", "複製", "拷貝", "Copy"}) or ((ch is "C" or ch is "c") and mods is 0) then
+                        try
+                            click mi
+                            set didCopy to true
+                        end try
+                        exit repeat
+                    end if
+                end repeat
+            end if
+            if not didCopy then
+                keystroke "c" using command down
+            end if
+            delay 0.2
+        end tell
+    end tell
+'''
+
+_VERIFY_KEYCODE_FALLBACK_SCRIPT = '''
+    tell application "System Events"
+        tell process "WeChat"
+            if not frontmost then error "WeChat is not frontmost"
+            key code 0 using command down
+            delay 0.15
+            set didCopy to false
+            try
+                repeat with mbi in (every menu bar item of menu bar 1)
+                    try
+                        if (name of mbi) is in {"编辑", "編輯", "Edit"} then
+                            repeat with mi in (every menu item of menu 1 of mbi)
+                                set nm to ""
+                                try
+                                    set v to name of mi
+                                    if v is not missing value then set nm to v as text
+                                end try
+                                set ch to ""
+                                try
+                                    set v to value of attribute "AXMenuItemCmdChar" of mi
+                                    if v is not missing value then set ch to v as text
+                                end try
+                                set mods to -1
+                                try
+                                    set v to value of attribute "AXMenuItemCmdModifiers" of mi
+                                    if v is missing value then
+                                        set mods to 0
+                                    else
+                                        set mods to v
+                                    end if
+                                end try
+                                if (nm is in {"复制", "拷贝", "複製", "拷貝", "Copy"}) or ((ch is "C" or ch is "c") and mods is 0) then
+                                    try
+                                        click mi
+                                        set didCopy to true
+                                    end try
+                                    exit repeat
+                                end if
+                            end repeat
+                            exit repeat
+                        end if
+                    end try
+                end repeat
+            end try
+            if not didCopy then
+                key code 8 using command down
+            end if
+            delay 0.2
+        end tell
+    end tell
+'''
+
+_VERIFY_DIAG_SCRIPT = '''
+    tell application "System Events"
+        tell process "WeChat"
+            set roleStr to "unknown"
+            set valLen to -1
+            try
+                set fe to value of attribute "AXFocusedUIElement"
+                set roleStr to (value of attribute "AXRole" of fe) as text
+                set v to value of attribute "AXValue" of fe
+                if v is not missing value then set valLen to length of (v as text)
+            end try
+            set itemList to ""
+            try
+                repeat with mbi in (every menu bar item of menu bar 1)
+                    try
+                        if (name of mbi) is in {"编辑", "編輯", "Edit"} then
+                            repeat with mi in (every menu item of menu 1 of mbi)
+                                try
+                                    set nm to name of mi
+                                    if nm is not missing value then
+                                        set ch to ""
+                                        try
+                                            set cv to value of attribute "AXMenuItemCmdChar" of mi
+                                            if cv is not missing value then set ch to (cv as text)
+                                        end try
+                                        set itemList to itemList & (nm as text) & "(" & ch & "),"
+                                    end if
+                                end try
+                            end repeat
+                            exit repeat
+                        end if
+                    end try
+                end repeat
+            end try
+            return "role=" & roleStr & " ax_len=" & valLen & " edit=[" & itemList & "]"
+        end tell
+    end tell
+'''
+
 
 class PrivateSender(WeChatMessageSender):
     """The personal assistant requires an exact private title even at paste/Return time."""
@@ -16,6 +225,7 @@ class PrivateSender(WeChatMessageSender):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._last_verified_text = ""
+        self._expect_nonempty = False
 
     def _require_target(self, chat_name):
         actual = self._read_chat_title()
@@ -28,21 +238,54 @@ class PrivateSender(WeChatMessageSender):
             raise RuntimeError(TARGET_MISMATCH)
 
     def _paste(self, delay: float, chat_name: str) -> tuple[int, str]:
-        """Prefer WeChat's native Edit->Paste menu item (immune to Chinese IME/hotkey hooks), fallback to key code 9."""
+        """Prefer WeChat's native Edit->Paste menu item (by localized name or Cmd+V attribute), fallback to key code 9."""
         self._require_target(chat_name)
+        self._expect_nonempty = True
         script = f'''
             tell application "System Events"
                 tell process "WeChat"
                     if not frontmost then error "WeChat is not frontmost"
+                    set pasted to false
                     try
-                        click menu item "粘贴" of menu 1 of menu bar item "编辑" of menu bar 1
-                    on error
-                        try
-                            click menu item "Paste" of menu 1 of menu bar item "Edit" of menu bar 1
-                        on error
-                            key code 9 using command down
-                        end try
+                        repeat with mbi in (every menu bar item of menu bar 1)
+                            try
+                                if (name of mbi) is in {{"编辑", "編輯", "Edit"}} then
+                                    repeat with mi in (every menu item of menu 1 of mbi)
+                                        set nm to ""
+                                        try
+                                            set v to name of mi
+                                            if v is not missing value then set nm to v as text
+                                        end try
+                                        set ch to ""
+                                        try
+                                            set v to value of attribute "AXMenuItemCmdChar" of mi
+                                            if v is not missing value then set ch to v as text
+                                        end try
+                                        set mods to -1
+                                        try
+                                            set v to value of attribute "AXMenuItemCmdModifiers" of mi
+                                            if v is missing value then
+                                                set mods to 0
+                                            else
+                                                set mods to v
+                                            end if
+                                        end try
+                                        if (nm is in {{"粘贴", "貼上", "Paste"}}) or ((ch is "V" or ch is "v") and mods is 0) then
+                                            try
+                                                click mi
+                                                set pasted to true
+                                            end try
+                                            exit repeat
+                                        end if
+                                    end repeat
+                                    exit repeat
+                                end if
+                            end try
+                        end repeat
                     end try
+                    if not pasted then
+                        key code 9 using command down
+                    end if
                     delay {delay}
                 end tell
             end tell
@@ -50,39 +293,57 @@ class PrivateSender(WeChatMessageSender):
         rc, _, stderr = self.automation.run_applescript(script, timeout=5)
         return rc, stderr[:200]
 
+    def _read_focused_ax_text(self) -> str:
+        """Read non-empty text directly from WeChat's focused AXTextArea/AXTextField when exposed by Qt/AppKit."""
+        rc, stdout, _ = self.automation.run_applescript(_AX_READ_COMPOSER_SCRIPT, timeout=3)
+        if rc != 0 or not stdout:
+            return ""
+        text = stdout.rstrip("\r\n")
+        return text if text.strip() else ""
+
+    def _log_verify_diagnostics(self) -> None:
+        rc, stdout, stderr = self.automation.run_applescript(_VERIFY_DIAG_SCRIPT, timeout=3)
+        info = stdout.strip() if rc == 0 and stdout.strip() else f"diag_rc={rc} err={stderr[:120]}"
+        _logger.error("[Sender] verify 回读为空，诊断信息: %s", info)
+
     def _verify(self) -> tuple[str, int, int]:
-        """Prefer native Edit->Select All + Copy menu items (immune to Chinese IME/key-code drops), fallback to key codes."""
-        script = '''
-            tell application "System Events"
-                tell process "WeChat"
-                    try
-                        click menu item "全选" of menu 1 of menu bar item "编辑" of menu bar 1
-                        delay 0.15
-                        click menu item "拷贝" of menu 1 of menu bar item "编辑" of menu bar 1
-                    on error
-                        try
-                            click menu item "Select All" of menu 1 of menu bar item "Edit" of menu bar 1
-                            delay 0.15
-                            click menu item "Copy" of menu 1 of menu bar item "Edit" of menu bar 1
-                        on error
-                            key code 0 using command down
-                            delay 0.2
-                            key code 8 using command down
-                        end try
-                    end try
-                    delay 0.2
-                end tell
-            end tell
-        '''
-        verify_rc, _, _ = self.automation.run_applescript(script, timeout=5)
+        """Verify composer text:
+        1. On real macOS desktop, try reading non-empty AXValue from AXFocusedUIElement directly.
+        2. Use WeChat's Edit menu (matching all CN/EN names and AXMenuItemCmdChar A/C) with keystroke fallback.
+        3. If still empty right after a paste on desktop, retry once with hardware key codes + Edit Copy and log diagnostics.
+        """
+        expect_nonempty = self._expect_nonempty
+        self._expect_nonempty = False
+        is_desktop = isinstance(self.automation, MacOSSystemAutomation)
+
+        if is_desktop:
+            ax_text = self._read_focused_ax_text()
+            if ax_text:
+                self._last_verified_text = ax_text
+                return ax_text, 0, 0
+
+        verify_rc, _, _ = self.automation.run_applescript(_VERIFY_MENU_SCRIPT, timeout=5)
         ok, pasted_text = self.automation.get_clipboard_text()
         pbpaste_rc = 0 if ok else 1
         if not ok:
             pasted_text = ""
+
+        if is_desktop and expect_nonempty and not pasted_text:
+            self._clear_clipboard()
+            fb_rc, _, _ = self.automation.run_applescript(_VERIFY_KEYCODE_FALLBACK_SCRIPT, timeout=5)
+            ok2, pasted_text2 = self.automation.get_clipboard_text()
+            if ok2 and pasted_text2:
+                pasted_text = pasted_text2
+                verify_rc = fb_rc
+                pbpaste_rc = 0
+            else:
+                self._log_verify_diagnostics()
+
         self._last_verified_text = pasted_text
         return pasted_text, verify_rc, pbpaste_rc
 
     def _focus_input(self):
+        self._expect_nonempty = False
         rc, error = super()._focus_input()
         if rc:
             return rc, error
@@ -109,6 +370,9 @@ class PrivateSender(WeChatMessageSender):
                 remaining, _, _ = self._verify()
                 if not remaining:
                     return 0, ""
+            # Ensure focus returns to composer (deselecting any highlight) before Return fallback
+            self.automation.click_at(int(rect.x + rect.width * 0.62), int(rect.y + rect.height - 82))
+            time.sleep(0.1)
         # Fallback for WeChat 3.x (no Send button at bottom-right): deselect + hardware Return (key code 36)
         self._require_target(chat_name)
         script = '''
