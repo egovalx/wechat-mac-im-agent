@@ -716,7 +716,7 @@ $('#liveConfirmOpenAcc').onclick=openAccessibilitySettings;
 $('#mirrorAccRetry').onclick=async()=>{
   const res=await setMirrorSendMode(true,false);
   if(!res.ok&&res.accessibility_missing){
-    $('#liveConfirmErrText').textContent='仍未检测到控制权限：请在「系统设置 → 隐私与安全性 → 系统与App保护覆盖」（旧版 macOS 叫「辅助功能」）中添加「终端」并允许「覆盖系统保护」；若刚设置完仍未生效，按 ⌘Q 退出后重开即可。';
+    $('#liveConfirmErrText').textContent='仍未检测到控制权限：请在「系统设置 → 隐私与安全性 → 系统与App保护覆盖」（旧版叫「辅助功能」，非「无障碍」）添加「终端」，在 macOS 27 弹窗中依次点完 4 个红色「好」后再点左下角「允许系统与App保护覆盖」；如刚设置完未生效，按 ⌘Q 退出后重开即可。';
     $('#liveConfirmOpenAcc').hidden=false;
     $('#liveConfirmError').hidden=false;
     $('#confirmLiveSend').textContent='我已开启，重新检测并启用';
@@ -743,7 +743,7 @@ $('#confirmLiveSend').onclick=async()=>{
       return;
     }
     $('#liveConfirmErrText').textContent=res.accessibility_missing
-      ?'尚未授予控制权限，当前无法向真机微信发送消息。请点下方按钮直达「隐私与安全性 → 系统与App保护覆盖」（旧版 macOS 叫「辅助功能」），添加「终端」并选择「允许系统与App保护覆盖」后再重试（如刚设置完未生效，按 ⌘Q 重开即可）。'
+      ?'尚未授予控制权限，当前无法向真机微信发送消息。请点下方按钮直达「隐私与安全性 → 系统与App保护覆盖」（旧版叫「辅助功能」，非「无障碍」）添加「终端」；macOS 27 弹出 4 项风险确认时，依次点完 4 个红色「好」，左下角「允许系统与App保护覆盖」就会亮起，确认后再点重试（若未立即生效，按 ⌘Q 重开即可）。'
       :(res.detail||'开启真机自动回复失败，请检查权限与配置。');
     $('#liveConfirmOpenAcc').hidden=!res.accessibility_missing;
     $('#liveConfirmError').hidden=false;

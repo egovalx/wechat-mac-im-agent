@@ -6,10 +6,10 @@
 
 核心设计原则：
 
-- **三面同核**：真实微信桌面模式（`watch`）、**真机镜像模拟模式（`mirror`，只读抓取真实微信、所有回复仅落在 1:1 模拟机、零操作零风控）** 与纯本地隔离模拟微信（`sim`）共用同一套 `Monitor → Agent → Knowledge → Memory` 核心链路。
-- **默认保守（Fail-Closed）**：默认只生成草稿不发送；真机发送需双重显式开关（`AGENT_ALLOW_SEND=1` + `--send`）；任何标题歧义、草稿残留、窗口切换、新消息插队或数值幻觉均直接中止发送。
-- **配置与密钥解耦**：所有 API Key、模型名、Token 上限、白名单、垃圾词、知识库路径与布局参数均通过 `.env` 注入，源码零硬编码；各云端供应商严格绑定各自官方 Endpoint 与专属密钥，无跨供应商回退。
-- **精准防「答非所问」**：云端采用「先检索改写、再基于命中原文生成」的两阶段模式，辅以本地精确算账、原文保真（`verbatim`）、数值单位核验与缺失事实分流拦截。
+- **三面同核**：真实微信桌面模式（`watch`）、**真机镜像模拟模式（`mirror`，默认只读抓取真实微信、所有回复仅落在 1:1 模拟机、零操作零风控；亦可在控制台界面内一键热切换为「真机自动回复」，无需改 `.env` 或重启）** 与纯本地隔离模拟微信（`sim`）共用同一套 `Monitor → Agent → Knowledge → Memory` 核心链路。
+- **默认保守（Fail-Closed）**：每次启动默认只读/草稿不发送；命令行真机发送需双重显式开关（`AGENT_ALLOW_SEND=1` + `--send`），镜像控制台内开启真机发送需显式弹窗确认并通过 macOS 控制权限检测，且重启后自动恢复安全镜像；任何标题歧义、草稿残留、窗口切换、新消息插队或数值幻觉均直接中止发送。
+- **配置与密钥解耦**：所有 API Key、模型名、Token 上限、垃圾词、知识库路径与布局参数均通过 `.env` 或环境变量注入，源码零硬编码；白名单（`data/agent/whitelist.json`）与知识库（控制台「导入资料」）支持**零重启热更新**；各云端供应商严格绑定各自官方 Endpoint 与专属密钥，无跨供应商回退。
+- **精准防「答非所问」与抗 OCR 抖动**：云端采用「先检索改写、再基于命中原文生成」的两阶段模式，统一开启原生 JSON 模式（含 MiniMax `json_object`）与格式纠偏单次重试，辅以本地精确算账、原文保真（`verbatim`）、数值单位核验、窗口尺寸自适应（`AdaptiveLayoutParser`）与联系人/气泡 OCR 抖动归一化。
 
 ---
 
@@ -18,40 +18,45 @@
 ```mermaid
 flowchart TD
     subgraph Entry["入口层 (CLI / 原生启动器)"]
-        CLI["run_agent.py\n(watch / sim / web / demo / doctor / forget)"]
-        CMD["启动模拟微信.command / 启动云端模拟微信.command"]
-        SWIFT["scripts/simulator.swift\n(macOS AppKit + WKWebView 双窗口)"]
+        CLI["run_agent.py\n(mirror / watch / sim / import / allow / deny / contacts / web / demo / doctor)"]
+        CMD["启动模拟微信 / 启动云端模拟微信 / 启动真机镜像模拟 (.command)"]
+        SWIFT["scripts/simulator.swift\n(macOS AppKit + WKWebView 双窗口, 支持最小化恢复)"]
     end
 
-    subgraph Surface["双运行面适配层"]
+    subgraph Surface["三运行面适配层"]
         subgraph Live["真实 macOS 微信桌面面"]
-            CAP["BotPerceptionPipeline + VisionClient\n(窗口截图 + 视觉 OCR)"]
-            CTRL["DesktopControls\n(Quartz 点击 + AppleScript)"]
+            CAP["build_adaptive_reader + AdaptiveLayoutParser\n(任意窗口尺寸自适应 >=500×460 + 视觉 OCR)"]
+            CTRL["DesktopControls\n(Quartz 窗口内点击 + AppleScript)"]
             TITLE["chat_title.py\n(标题栏像素裁剪 + Vision OCR 复核)"]
         end
+        subgraph Mirror["真机镜像桥接层 (默认只读, 界面可一键切真机发送)"]
+            MIR["src/agent/mirror.py\nMirrorBridge (会话归并/保留模拟回复/热白名单/动态真机开关)"]
+        end
         subgraph Sim["隔离模拟微信测试面 (127.0.0.1)"]
-            SIMSRV["src/agent/simulator.py\n(FastAPI + WebSocket /pair & /session)"]
-            SIMUI["src/agent/sim/*\n(1:1 Mac 微信 4.x UI + 抓取控制台)"]
+            SIMSRV["src/agent/simulator.py\n(FastAPI + /pair + /session + /knowledge/* + /contacts/* + /mirror/*)"]
+            SIMUI["src/agent/sim/*\n(1:1 Mac 微信 4.x UI + 控制台 + 导入资料 + 模式切换)"]
             TAB["TabControls + TabSender\n(内存剪贴板 + DOM 隔离操作)"]
         end
     end
 
     subgraph Core["核心编排与状态机层"]
-        MON["src/agent/monitor.py\nMonitor (基线/增量对齐/防重/未读切换/发前复核/发送确认)"]
-        SND["src/agent/sender.py\nPrivateSender (精确标题校验/草稿保护/禁止误清)"]
+        MON["src/agent/monitor.py\nMonitor (标准名归一化/抗抖动增量对齐/未读切换/发前复核/发送确认)"]
+        SND["src/agent/sender.py\nPrivateSender (contact_key 标题校验/草稿保护/禁止误清)"]
+        WL["src/agent/whitelist.py + whitelist_ui.py\nWhitelistStore (原子文件锁 + mtime 热重载 + 候选放行)"]
     end
 
     subgraph Brain["决策、知识与记忆层"]
-        ENG["src/agent/engine.py\nAgent + LanguageModel / offline"]
-        KB["src/agent/knowledge.py\n检索/多课程隔离/算账/数值核验/时钟"]
-        MEM["src/agent/memory.py\nMemory (SQLite 按会话隔离近况 + 长期偏好)"]
+        ENG["src/agent/engine.py\nAgent + LanguageModel (JSON 模式 + 单次纠偏重试) / offline"]
+        KB["src/agent/knowledge.py + ingest.py\n检索/多课程隔离/算账/数值核验/Word&文本智能导入"]
+        MEM["src/agent/memory.py\nMemory (SQLite 按会话隔离近况 + 长期偏好 + rename 迁移)"]
         PROV["src/agent/providers.py\n多供应商路由 (qwen/deepseek/minimax/glm/kimi/custom)"]
         CFG["src/agent/settings.py\nSettings (.env 配置加载与校验)"]
     end
 
     subgraph Data["数据与外部服务"]
         JSON["config/agent_demo.json 或 AGENT_KNOWLEDGE"]
-        DB["data/agent/preview.db | live.db | :memory:"]
+        WLJSON["data/agent/whitelist.json"]
+        DB["data/agent/mirror.db | preview.db | live.db | :memory:"]
         LLM["OpenAI 兼容云端大模型 API"]
     end
 
@@ -59,14 +64,20 @@ flowchart TD
     CLI --> SWIFT
     SWIFT --> SIMSRV
     CLI --> Live
+    CLI --> Mirror
     CLI --> SIMSRV
+    CAP --> MIR
+    MIR <--> SIMSRV
     SIMSRV <--> SIMUI
     SIMSRV --> TAB
 
     CAP --> MON
+    MIR --> MON
     TAB --> MON
     MON --> ENG
     MON --> SND
+    MON --> WL
+    MIR --> WL
     SND --> CTRL
     SND --> TAB
     CTRL --> TITLE
@@ -76,6 +87,7 @@ flowchart TD
     ENG --> PROV
     ENG --> CFG
     KB --> JSON
+    WL --> WLJSON
     MEM --> DB
     PROV --> LLM
 ```
@@ -86,15 +98,17 @@ flowchart TD
 
 | 层次 | 模块路径 | 核心职责 |
 | --- | --- | --- |
-| **CLI 入口** | `run_agent.py` | 统一提供 `watch`（真机监听）、`sim`（双窗口/浏览器模拟微信）、`web`（单页调试台）、`demo`（命令行演示）、`doctor`（权限与配置检查）、`forget`（按联系人清记忆） |
-| **配置与供应商** | `src/agent/settings.py`<br>`src/agent/providers.py` | 读取 `.env` 与 `.env.example` 默认值，校验范围与白名单；按 `AGENT_PROVIDER` 隔离路由至通义千问、DeepSeek、MiniMax、智谱 GLM、Kimi 或自定义兼容端点，并适配各家 `max_tokens` / `reasoning_effort` / `response_format` 参数 |
-| **真机桌面适配** | `src/agent/desktop.py`<br>`src/action/chat_title.py` | 封装 macOS 屏幕录制/辅助功能权限检查、文件锁（`watch.lock`）防多开、临时截图隔离清理、`VisionClient` 截图识别（未知方向强制标为 `unknown`），以及基于 Quartz 的窗口内安全点击 |
-| **会话状态机** | `src/agent/monitor.py` | 管理每会话消息基线与增量尾部对齐（`appended()`），过滤群聊/服务号/重名/截断标题，合并连续来信，检测侧栏新增未读并切换（`_switch_to_new`），发送前二次截图复核（`stale`），以及基于规范化文本比对的本人新气泡确认（`pending → confirmed`） |
-| **保守发送器** | `src/agent/sender.py` | 继承上游 `WeChatMessageSender`，强化三项安全策略：粘贴/回车前严格精确匹配私聊标题；聚焦输入框后先校验是否已有手写草稿，有则立即中止；内容不一致时拒绝自动清空重试 |
-| **决策引擎** | `src/agent/engine.py` | 前置拦截（白名单、非文本附件、超长/空白、垃圾词、验证码/转账/密钥等敏感词、重复事件 ID）；调度时钟查询、知识检索、模型生成、原文保真与数值/越权护栏 |
-| **知识库与算账** | `src/agent/knowledge.py`<br>`config/agent_demo.json` | 校验并加载 JSON 知识库（示例库含 22 条青禾陶艺多课程与运营资料）；实现否定前提剥离、缺失事实拦截、离线多课程隔离检索、人数解析（`count()`）、本地精确算账（`estimate()`）与回复数值核验（`measurements()`） |
-| **长短期记忆** | `src/agent/memory.py` | 基于 SQLite 按 `chat` 严格隔离存储：保留最近 200 轮记录（按 `AGENT_HISTORY_TURNS` 取近况），仅 `demo` 与 `confirmed` 状态回复会作为已答历史；通过 `learn()` 仅从对方明确陈述中抽取称呼/偏好/备注 |
-| **隔离模拟器** | `src/agent/simulator.py`<br>`src/agent/native.py`<br>`src/agent/sim/*`<br>`scripts/simulator.swift` | 仅绑定 `127.0.0.1` 的 FastAPI + WebSocket 服务，提供 `/pair/{role}/{room}` 双窗口桥接、`/session` 状态机驱动与只读 `/knowledge`；前端 1:1 复刻 Mac 微信 4.x 浅色/深色界面，控制台支持手动注入、资料查阅、12 项收发回归与 18 组 30 轮知识库自动化测试 |
+| **CLI 入口** | `run_agent.py` | 统一提供 `mirror`（真机镜像 + 界面内动态切真机发送）、`watch`（真机监听，支持 `--send`/`--switch`/`--ui`/`--provider`）、`sim`（双窗口模拟微信）、`import`（文档批量入库）、`allow`/`deny`/`contacts`（零重启白名单）、`web`/`demo`/`doctor`/`forget` |
+| **配置与供应商** | `src/agent/settings.py`<br>`src/agent/providers.py` | 读取 `.env` 与 `.env.example` 默认值，校验范围与白名单；按 `AGENT_PROVIDER` 隔离路由至通义千问、DeepSeek、MiniMax（原生开启 `response_format: json_object`）、智谱 GLM、Kimi 或自定义兼容端点 |
+| **真机桌面适配** | `src/agent/desktop.py`<br>`src/action/chat_title.py` | 封装 macOS 权限检查（兼容 macOS 27 `录屏与系统录音`/`系统与App保护覆盖` 与旧版 `屏幕录制`/`辅助功能`）、`AdaptiveLayoutParser` 实时分割线检测与 `500×460` 紧凑窗口适配、文件锁（`watch.lock`）、临时截图清理、`VisionClient` 及 Quartz 点击 |
+| **真机镜像桥接** | `src/agent/mirror.py` | 默认以只读零风控模式将真实微信同步至模拟机并保留历史模拟回复气泡；提供 `set_live_send()` 在控制台界面内热切换「安全镜像 ↔ 真机自动回复」与「自动切换未读」，`_rekey_chat_locked()` 防 OCR 昵称分裂，`_agent_lock` 分离网络调用与界面轮询 |
+| **动态热白名单** | `src/agent/whitelist.py`<br>`src/agent/whitelist_ui.py` | 基于 `fcntl` 文件锁与原子替换持久化 `data/agent/whitelist.json`，纳秒 `mtime` 零重启热重载；`contact_key()` 归一化连字符/中点/Emoji/中文空格 OCR 抖动；自动记录待放行私聊并支持一键放行 |
+| **会话状态机** | `src/agent/monitor.py` | 按白名单标准名管理每会话基线与抗抖动增量对齐（`appended()` 支持全半角标点归一化与尾锚点容错，同时拦截空帧和上翻历史），合并连续来信，检测侧栏新增未读并切换，发送前二次复核（`stale`）与本人新气泡确认（`pending → confirmed`） |
+| **保守发送器** | `src/agent/sender.py` | 继承上游 `WeChatMessageSender`，强化三项安全策略：粘贴/回车前使用 `contact_key()` 校验私聊标题并拦截群聊；聚焦输入框后先校验是否已有手写草稿，有则立即中止；内容不一致时拒绝自动清空重试 |
+| **决策引擎** | `src/agent/engine.py` | 前置拦截（白名单、非文本附件、超长/空白、垃圾词、验证码/转账/密钥、重复事件 ID）；调度时钟查询、知识检索、模型生成（含 `<think>` 清洗、JSON 格式纠偏单次重试）、原文保真与数值/越权护栏 |
+| **知识库与导入** | `src/agent/knowledge.py`<br>`src/agent/ingest.py`<br>`config/agent_demo.json` | 校验并加载 JSON 知识库（示例库含 22 条）；纯标准库解析 `.docx`（段落+表格，防 zip 炸弹）/ `.txt` / `.md` / `.json` 与粘贴文本并调用云端大模型智能拆解为标准条目；实现否定前提剥离、多课程隔离、人数解析、本地算账与数值核验 |
+| **长短期记忆** | `src/agent/memory.py` | 基于 SQLite 按 `chat` 严格隔离存储（`mirror.db` / `preview.db` / `live.db` / `:memory:`）：保留最近 200 轮记录，仅 `demo`/`confirmed` 作为已答历史；提供 `rename()` 在 OCR 昵称归并时无损迁移多轮记忆与长期偏好 |
+| **隔离模拟器** | `src/agent/simulator.py`<br>`src/agent/native.py`<br>`src/agent/sim/*`<br>`scripts/simulator.swift` | 仅绑定 `127.0.0.1` 的 FastAPI + WebSocket 服务，提供双窗口桥接、知识库可视化上传/管理（`/knowledge/*`）、白名单热操作（`/contacts/*`）与镜像/真机切换（`/mirror/*`）；前端 1:1 复刻 Mac 微信 4.x 浅色/深色界面，支持最小化后点 Dock 或 `⌘1`/`⌘2` 恢复 |
 
 ---
 
@@ -171,8 +185,8 @@ sequenceDiagram
 
 ## 6. 长短期记忆与数据隔离
 
-- **按运行模式分库**：真机草稿写 `data/agent/preview.db`，真机实发写 `data/agent/live.db`，模拟与演示使用纯内存 `:memory:`。
-- **按联系人隔离**：`contacts(chat PRIMARY KEY, facts)` 与 `turns(id, chat, event, question, answer, status)` 均以 `chat` 严格分片，单联系人滚动保留最近 200 条。
+- **按运行模式分库**：真机镜像写 `data/agent/mirror.db`，命令行真机草稿写 `data/agent/preview.db`，命令行真机实发写 `data/agent/live.db`，模拟与演示使用纯内存 `:memory:`。
+- **按联系人隔离与无损归并**：`contacts(chat PRIMARY KEY, facts)` 与 `turns(id, chat, event, question, answer, status)` 均以白名单标准名 `chat` 严格分片，单联系人滚动保留最近 200 条；当白名单更新或视觉 OCR 变体统一为标准名时，通过 `Memory.rename()` 自动迁移历史轮次与已学偏好，不丢多轮上下文。
 - **防未确认污染**：`Memory.context()` 查询历史时，仅将 `status IN ('demo', 'confirmed')` 的回复视为已发内容，草稿/失败/待确认轮次向模型呈现为空答复，避免模型把未发出的草稿当成既成事实。
 - **显式长期偏好**：`learn()` 仅从对方主动陈述的称呼、偏好、备注中提取结构化事实，自动过滤疑问句（「记住我名字了吗」「我喜欢什么」），绝不从模型生成的回复中反向学习。
 
@@ -185,13 +199,22 @@ sequenceDiagram
 - **网络与权限边界**：FastAPI 仅监听 `127.0.0.1`，开启 `TrustedHostMiddleware`、严格 `Content-Security-Policy` 与 WebSocket 同源 `Origin` 校验；页面无法开启云端模式或读写本地配置；`TabControls` 禁用 `capture_screen` / `send_keys` / 系统剪贴板，所有粘贴复制均在 Python 内存完成。
 - **双独立窗口架构**：`scripts/simulator.swift` 通过 AppKit + `WKWebView`（非持久化存储）拉起两个独立原生窗口——左侧为 1:1 复刻 Mac 微信 4.x（浅色纯白底板与深色分层炭灰）的纯聊天窗，右侧为抓取控制台，二者通过服务端 `/pair/{role}/{room}` WebSocket 通信。
 - **三层自动化验证**：
-  1. **单元测试（`pytest`，81 项）**：覆盖路由拦截、多供应商隔离、多课程算账、OCR 空格容错确认、发前复核与模拟协议安全。
-  2. **浏览器端到端回归（`scripts/verify_simulator.py`）**：在独立 Playwright Chromium 上下文中运行 12 项收发状态机测试（浅色/深色）与 18 组 30 轮知识库问答测试（离线与云端同套断言）。
+  1. **单元测试（`pytest`，105 项）**：覆盖路由拦截、多供应商隔离与 JSON 纠偏重试、多课程算账、OCR 昵称/标点/单气泡抖动容错、热白名单、云端文档知识库导入、镜像回复保留与界面内真机发送开关全链路。
+  2. **浏览器端到端回归（`scripts/verify_simulator.py` + Playwright）**：在独立 Chromium 上下文中运行 12 项收发状态机测试（浅色/深色）、18 组 30 轮知识库问答测试、Word 上传导入与真机镜像/发送模式切换界面测试。
   3. **像素级 Apple Vision OCR 实测（`--ocr --scale 2`）**：不读取 DOM，直接对 2× Retina 模拟微信截图执行标题栏分割、红点未读检测、气泡连通域定位与 Apple Vision OCR，完整跑通 `switch → pending → confirmed` 闭环。
 
 ---
 
-## 8. 已知边界与扩展方向
+## 8. macOS 系统权限对照与已知边界
 
-- **真机感知边界**：macOS 微信无稳定底层用户 ID，界面识别受重名备注、窗口遮挡、快速滚屏与客户端大改版影响；可通过 `AGENT_LAYOUT` 自定义窗口比例参数适配不同版本。
+### 8.1 macOS 权限对照（兼容 macOS 14 – 27+）
+
+| 能力需求 | macOS 14 – 26 入口（隐私与安全性） | macOS 27+ 入口（隐私与安全性） | 授权要点 |
+| --- | --- | --- | --- |
+| 只读抓取微信窗口（镜像 / 草稿） | **屏幕录制** | **录屏与系统录音** | 勾选启动程序的「终端」（或 IDE），授权后重开终端生效 |
+| 真机自动发送 / 自动切换未读 | **辅助功能** + 自动化（System Events） | **系统与App保护覆盖**（非「无障碍」） | 点 `+` 添加「终端」，macOS 27 会弹出 **4 项风险确认清单**，需依次点击 4 个红色 **「好」** 后，左下角 **「允许系统与App保护覆盖」** 才会亮起可点击；测试完可随时关闭 |
+
+### 8.2 已知边界与扩展方向
+
+- **真机感知边界**：macOS 微信无稳定底层用户 ID，界面识别受重名备注、窗口遮挡、快速滚屏与客户端大改版影响；内置 `AdaptiveLayoutParser` 可自动适配 500×460 及以上任意窗口大小，亦可通过 `AGENT_LAYOUT` 自定义固定布局参数。
 - **多模态扩展**：当前自动回复限定文本消息，语音/文件/图片占位符在前置阶段拦截；扩展方案见 [验收与扩展说明](agent-acceptance.md)（本地转写语音、隔离解析受支持文档、图片敏感信息脱敏后按需 OCR，均复用现有 `Event`、去重与审核链路）。

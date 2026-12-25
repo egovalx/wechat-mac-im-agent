@@ -2,7 +2,9 @@
 
 知回面向个人微信私聊。它复用 [WeChat Mac RPA](https://github.com/wq19901103wq/wechat-mac-rpa/tree/22ae61a) 的窗口识别、会话切换与文本发送模块，按联系人过滤新消息，结合对话记忆和本地资料生成回复。新入口是 `run_agent.py`，可独立使用，无需配置 Digital Human 实例。
 
-**先试双窗口**　安装依赖后，双击 [启动模拟微信.command](启动模拟微信.command) 离线体验，或配置 MiniMax 密钥后双击 [启动云端模拟微信.command](启动云端模拟微信.command)。如需**真机镜像模拟（零风控）**——只读抓取真实 Mac 微信消息同步到 1:1 模拟微信中，并让 AI 自动回复仅落在模拟微信窗口（绝不操作或发送到真实微信），可双击 [启动真机镜像模拟.command](启动真机镜像模拟.command) 或运行 `.venv/bin/python run_agent.py mirror --windows --llm --provider minimax`。模拟微信（1:1 复刻 Mac 微信 4.x 浅色/深色外观）和抓取控制台是两个独立的 Mac 窗口。按 ⌘3 只看聊天，按 ⌘2 调出控制台。在「知识库」页签点「测知识库」可复测 22 条示例知识库下的 **18 组共 30 轮**合成对话（覆盖多课程隔离、指代消解、否定前提、原文保真与反答非所问）。详细用法、各家模型配置和验证步骤见 [模拟器说明](docs/simulator.md)。交付目录包含 [云端逐轮问答](deliverables/kb-review.md)、[新版 1:1 聊天演示](deliverables/sim.mp4) 与 [浅色](deliverables/sim-window.png) / [深色](deliverables/sim-dark-window.png) 实测截图。
+**先试双窗口**　安装依赖后，双击 [启动模拟微信.command](启动模拟微信.command) 离线体验，或配置 MiniMax 密钥后双击 [启动云端模拟微信.command](启动云端模拟微信.command)。如需连接真实 Mac 微信，双击 **[启动真机镜像模拟.command](启动真机镜像模拟.command)**（或运行 `.venv/bin/python run_agent.py mirror --windows --llm --provider minimax`）：默认以**「安全镜像（仅模拟机，零风控）」**启动——只读抓取真实微信消息同步到 1:1 模拟微信中，所有 AI 回复仅落在模拟窗口；验证满意后，可**直接在镜像控制台顶部一键切换为「真机自动回复」**（无需改 `.env` 或重启，随时可一键切回安全镜像）。模拟微信（1:1 复刻 Mac 微信 4.x 浅色/深色外观）和抓取控制台是两个独立的 Mac 窗口，支持按 ⌘1 / ⌘2 唤出或恢复最小化窗口，按 ⌘3 只看聊天。在「知识库」页签点「测知识库」可复测 22 条示例知识库下的 **18 组共 30 轮**合成对话（覆盖多课程隔离、指代消解、否定前提、原文保真与反答非所问）。详细用法、各家模型配置和验证步骤见 [模拟器说明](docs/simulator.md) 与 [技术架构文档](docs/agent-architecture.md)。交付目录包含 [云端逐轮问答](deliverables/kb-review.md)、[新版 1:1 聊天演示](deliverables/sim.mp4) 与 [浅色](deliverables/sim-window.png) / [深色](deliverables/sim-dark-window.png) 实测截图。
+
+> 根目录各启动脚本说明：`启动模拟微信.command`（离线模拟）、`启动云端模拟微信.command`（云端模拟）、`启动真机镜像模拟.command`（连接真机微信，界面内可切换安全镜像 / 真机自动回复）；`切换微信版本.command` 为原上游仓库 `run_bot.py` 遗留的历史快照脚本，与知回（`run_agent.py`）无关。
 
 ## 1　安装与试用
 
@@ -32,18 +34,23 @@ MiniMax 读取 `MINIMAX_API_KEY` 或 `MINIMAX_KEY`。使用默认的通义千问
 
 **先确认数据范围。** `watch` 使用上游截图流程。窗口截图会提交至配置的视觉模型，可能包含侧栏联系人、预览以及非白名单会话。白名单在识别后生效，限制回复模型、记忆和发送范围。即使只看草稿或执行单帧检查，也会调用云端识别。建议先使用专门的测试账号和无敏感内容的会话。请确认有权处理相关内容。
 
-1. 登录 Mac 微信，打开一个私聊，保持桌面解锁、窗口可见。建议先使用约 880 × 640 逻辑点或更大的窗口，停留在消息列表底部。
-2. 在「系统设置 → 隐私与安全性」为实际启动程序的终端或 IDE 开启屏幕录制。切换和发送还需辅助功能权限，按系统提示允许控制 System Events。授权后重启终端。新入口通过系统 Quartz 点击，无需另装 cliclick。
-3. 设置 `.env` 中的 `DASHSCOPE_API_KEY` 和 `AGENT_CONTACTS`。后者填写测试联系人的**完整且唯一**的私聊备注名，用英文逗号分隔。空白时拒绝启动监听。保留 `AGENT_ALLOW_SEND=0`。
-4. 先执行下列检查。第一条只报告权限和配置，第二条读取当前窗口一次。第三条持续等待新消息，只把回复草稿打印到终端。
+1. 登录 Mac 微信，打开一个私聊，保持桌面解锁、窗口可见，停留在消息列表底部。程序内置窗口自适应分割（`AdaptiveLayoutParser`），支持任意拖动调整 Mac 微信窗口尺寸（最低支持至 500 × 460 逻辑点，无需手动固定宽高）。
+2. 在「系统设置 → 隐私与安全性」为实际启动程序的**终端**（或 IDE）开启所需权限（授权后如未立即生效，按 ⌘Q 退出并重启终端）：
+   - **只读镜像 / 草稿模式（必需）**：开启 **「屏幕录制」**（macOS 27+ 名称为 **「录屏与系统录音」**）。
+   - **真机自动回复 / 切换未读（开启发送时才需要）**：
+     - **macOS 27 及以上**：进入 **「系统设置 → 隐私与安全性 → 系统与App保护覆盖」**（注意：不要选旁边仅面向屏幕朗读器的「无障碍」），点击 `+` 添加 **终端**（`/System/Applications/Utilities/终端.app`），在弹出的风险确认框中**依次点击 4 行右侧的红色「好」**，待左下角 **「允许系统与App保护覆盖」** 亮起后点击并验证指纹/密码。
+     - **macOS 14 – 26**：进入 **「系统设置 → 隐私与安全性 → 辅助功能」**，勾选 **终端**，并按系统提示允许控制 System Events。
+   - 新入口通过系统 Quartz 点击，无需另装 cliclick。
+3. **方式 A（推荐 · 图形界面一键切换，无需改 `.env`）**：双击 [启动真机镜像模拟.command](启动真机镜像模拟.command)，先在「安全镜像（仅模拟机）」下核对白名单与回复效果；确认无误后点击控制台顶部 **「真机自动回复」** 即可切换为直接发往真机微信（并可按需勾选「自动切换白名单未读」），随时可一键切回安全镜像；下次启动默认回到安全镜像。
+4. **方式 B（命令行模式）**：设置 `.env` 中的 `DASHSCOPE_API_KEY` 和 `AGENT_CONTACTS`（或使用下方的零重启热白名单），先执行检查与草稿监听（可通过 `--provider` 直接指定模型供应商，无需改 `.env`）：
 
 ```sh
 .venv/bin/python run_agent.py doctor
 .venv/bin/python run_agent.py watch --once
-.venv/bin/python run_agent.py watch --ui
+.venv/bin/python run_agent.py watch --ui --provider minimax
 ```
 
-**白名单零重启热管理**　真机运行 `watch` 时无需改 `.env` 或重启进程：启动时加 `--ui`（或在另一终端运行 `.venv/bin/python run_agent.py contacts`）会打开本机白名单热管理页 `http://127.0.0.1:8769`，有白名单外陌生人发来私聊会自动出现在「待放行」列表，点「+ 立即加入白名单」在下一轮轮询即刻生效；也可直接用命令实时放行/移出：
+**白名单零重启热管理**　真机运行 `mirror` 或 `watch` 时无需改 `.env` 或重启进程：启动时加 `--ui`（或在另一终端运行 `.venv/bin/python run_agent.py contacts`）会打开本机白名单热管理页 `http://127.0.0.1:8769`，有白名单外陌生人发来私聊会自动出现在「待放行」列表，点「+ 立即加入白名单」即刻生效；白名单与会话匹配会自动归一化视觉 OCR 的连字符（`-`/`--`/`—`）、中点、Emoji 与中文空格抖动，避免重复联系人或刷丢聊天记录。也可直接用命令实时放行/移出：
 
 ```sh
 .venv/bin/python run_agent.py allow "新客户备注名"
@@ -53,7 +60,7 @@ MiniMax 读取 `MINIMAX_API_KEY` 或 `MINIMAX_KEY`。使用默认的通义千问
 
 默认监听当前会话，每次轮询完成后等待 3 秒。首帧仅用于识别已有消息。请在出现「微信窗口读取成功」后，从测试账号发一条新消息。可选的 `watch --switch` 会点击侧栏中白名单联系人的新增未读并改变已读状态。请将测试会话置顶并保持可见，新出现的侧栏行先记录未读数，之后增加时才切换。
 
-**实际发送**需要同时在 `.env` 设置 `AGENT_ALLOW_SEND=1` 并执行 `.venv/bin/python run_agent.py watch --send`。需要多会话时再加 `--switch`。开始前清空测试输入框，确认按回车发送。运行期间程序会操作鼠标、键盘及剪贴板，请勿同时手动操作窗口。按 Ctrl+C 停止后可恢复开关为 0。
+命令行**实际发送**需要同时在 `.env` 设置 `AGENT_ALLOW_SEND=1` 并执行 `.venv/bin/python run_agent.py watch --send --ui --provider minimax`（需要多会话时再加 `--switch`）。开始前清空测试输入框，确认按回车发送。运行期间程序会操作鼠标、键盘及剪贴板，请勿同时手动操作窗口。按 Ctrl+C 停止后可恢复开关为 0。
 
 | 终端状态 | 含义 |
 | --- | --- |
@@ -95,14 +102,17 @@ MiniMax 读取 `MINIMAX_API_KEY` 或 `MINIMAX_KEY`。使用默认的通义千问
 
 ```sh
 .venv/bin/python -m pip install pytest
-.venv/bin/python -m pytest -q src/tests/test_personal_agent.py
+.venv/bin/python -m pytest -q src/tests/test_personal_agent.py src/tests/test_simulator.py src/tests/test_agent_knowledge.py src/tests/test_knowledge_ingest.py src/tests/test_whitelist.py src/tests/test_mirror.py
 ```
 
-- `src/agent/desktop.py` 连接上游窗口感知、macOS 操作和标题校验。
-- `src/agent/monitor.py` 比对消息、去重、合并连续来信并确认发送状态。
-- `src/agent/engine.py` 管理过滤、知识检索、只读时间查询、模型输入及输出校验。
-- `src/agent/memory.py` 保存按会话隔离的近况和长期偏好。
-- `src/agent/server.py` 和 `src/agent/web/` 提供本地模拟调试台。
-- [验收与扩展说明](docs/agent-acceptance.md) 包含版本适配、语音和文件处理设计。
+- `src/agent/desktop.py` 连接上游窗口感知（含 `AdaptiveLayoutParser` 任意尺寸适配）、macOS 操作和标题校验。
+- `src/agent/mirror.py` 提供真机镜像桥接（默认只读零风控，支持控制台界面内实时切换「真机自动回复」与未读自动切换）。
+- `src/agent/whitelist.py` 与 `src/agent/whitelist_ui.py` 提供原子持久化热白名单、OCR 抖动归一化与本机管理页。
+- `src/agent/ingest.py` 提供 `.docx` / `.txt` / `.md` / 粘贴文本的云端大模型知识库结构化导入与合并。
+- `src/agent/monitor.py` 比对消息、防 OCR 气泡/标题抖动、去重、合并连续来信并确认发送状态。
+- `src/agent/engine.py` 管理过滤、知识检索、只读时间查询、模型 JSON 模式/纠偏重试及输出校验。
+- `src/agent/memory.py` 保存按会话隔离的近况、长期偏好与会话归并迁移（`rename`）。
+- `src/agent/simulator.py`、`src/agent/sim/`、`src/agent/server.py` 与 `src/agent/web/` 提供 1:1 双窗口模拟微信与本地调试台。
+- [技术架构文档](docs/agent-architecture.md) 与 [验收与扩展说明](docs/agent-acceptance.md) 包含完整架构图、版本适配、语音和文件处理设计。
 
 完整仓库保留 `README.upstream.md`、`run_bot.py` 以及原始子模块。旧入口使用另一套发送设置，可能直接向联系人发送消息。精简包仅包含新入口所需模块、测试、说明和演示文件。上游采用 [MIT 许可](LICENSE)。
