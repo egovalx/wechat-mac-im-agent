@@ -127,12 +127,10 @@ _VERIFY_MENU_SCRIPT = '''
     end tell
 '''
 
-_VERIFY_KEYCODE_FALLBACK_SCRIPT = '''
+_COPY_MENU_SCRIPT = '''
     tell application "System Events"
         tell process "WeChat"
             if not frontmost then error "WeChat is not frontmost"
-            key code 0 using command down
-            delay 0.15
             set didCopy to false
             try
                 repeat with mbi in (every menu bar item of menu bar 1)
@@ -175,6 +173,18 @@ _VERIFY_KEYCODE_FALLBACK_SCRIPT = '''
                 key code 8 using command down
             end if
             delay 0.2
+        end tell
+    end tell
+'''
+
+_VERIFY_ARROW_SELECT_SCRIPT = '''
+    tell application "System Events"
+        tell process "WeChat"
+            if not frontmost then error "WeChat is not frontmost"
+            key code 125 using command down
+            delay 0.08
+            key code 126 using {command down, shift down}
+            delay 0.15
         end tell
     end tell
 '''
@@ -226,6 +236,7 @@ class PrivateSender(WeChatMessageSender):
         super().__init__(*args, **kwargs)
         self._last_verified_text = ""
         self._expect_nonempty = False
+        self._used_drag_select = False
 
     def _require_target(self, chat_name):
         actual = self._read_chat_title()
@@ -301,19 +312,39 @@ class PrivateSender(WeChatMessageSender):
         text = stdout.rstrip("\r\n")
         return text if text.strip() else ""
 
-    def _log_verify_diagnostics(self) -> None:
+    def _log_verify_diagnostics(self, extra: str = "") -> None:
         rc, stdout, stderr = self.automation.run_applescript(_VERIFY_DIAG_SCRIPT, timeout=3)
         info = stdout.strip() if rc == 0 and stdout.strip() else f"diag_rc={rc} err={stderr[:120]}"
-        _logger.error("[Sender] verify 回读为空，诊断信息: %s", info)
+        suffix = f" {extra}" if extra else ""
+        _logger.error("[Sender] verify 回读为空，诊断信息: %s%s", info, suffix)
+
+    def _drag_select_composer(self) -> bool:
+        """Select all text in WeChat 4.x's composer by mouse drag (bottom-right -> top-left)."""
+        drag = getattr(self.automation, "drag_select", None)
+        if not callable(drag):
+            return False
+        ok, rect, _ = self.automation.get_window_rect("WeChat")
+        if not ok or rect is None or rect.width < 300 or rect.height < 200:
+            return False
+        # Start 14pt above the green Send button (inside bottom-right of composer),
+        # drag past the top-left of the composer while Qt holds mouse capture so every line is selected.
+        x1 = int(rect.x + rect.width - 24)
+        y1 = int(rect.y + rect.height - 56)
+        x2 = int(rect.x + max(60, int(rect.width * 0.12)))
+        y2 = int(rect.y + max(80, rect.height - max(150, int(rect.height * 0.30))))
+        return bool(drag(x1, y1, x2, y2))
 
     def _verify(self) -> tuple[str, int, int]:
         """Verify composer text:
         1. On real macOS desktop, try reading non-empty AXValue from AXFocusedUIElement directly.
-        2. Use WeChat's Edit menu (matching all CN/EN names and AXMenuItemCmdChar A/C) with keystroke fallback.
-        3. If still empty right after a paste on desktop, retry once with hardware key codes + Edit Copy and log diagnostics.
+        2. Use WeChat's Edit menu (Select All + Copy) with keystroke fallback.
+        3. On desktop when still empty (e.g. WeChat 4.x Edit menu omits Select All and Cmd+A is swallowed),
+           mouse-drag select across the composer and click WeChat's native Edit->Copy menu item.
+        4. If still empty right after a paste, try Cmd+Down / Shift+Cmd+Up + Edit->Copy and log diagnostics.
         """
         expect_nonempty = self._expect_nonempty
         self._expect_nonempty = False
+        self._used_drag_select = False
         is_desktop = isinstance(self.automation, MacOSSystemAutomation)
 
         if is_desktop:
@@ -328,16 +359,30 @@ class PrivateSender(WeChatMessageSender):
         if not ok:
             pasted_text = ""
 
+        drag_ok = False
+        if is_desktop and not pasted_text:
+            self._clear_clipboard()
+            drag_ok = self._drag_select_composer()
+            if drag_ok:
+                self._used_drag_select = True
+                copy_rc, _, _ = self.automation.run_applescript(_COPY_MENU_SCRIPT, timeout=5)
+                ok2, pasted_text2 = self.automation.get_clipboard_text()
+                if ok2 and pasted_text2:
+                    pasted_text = pasted_text2
+                    verify_rc = copy_rc
+                    pbpaste_rc = 0
+
         if is_desktop and expect_nonempty and not pasted_text:
             self._clear_clipboard()
-            fb_rc, _, _ = self.automation.run_applescript(_VERIFY_KEYCODE_FALLBACK_SCRIPT, timeout=5)
-            ok2, pasted_text2 = self.automation.get_clipboard_text()
-            if ok2 and pasted_text2:
-                pasted_text = pasted_text2
-                verify_rc = fb_rc
+            self.automation.run_applescript(_VERIFY_ARROW_SELECT_SCRIPT, timeout=5)
+            copy_rc3, _, _ = self.automation.run_applescript(_COPY_MENU_SCRIPT, timeout=5)
+            ok3, pasted_text3 = self.automation.get_clipboard_text()
+            if ok3 and pasted_text3:
+                pasted_text = pasted_text3
+                verify_rc = copy_rc3
                 pbpaste_rc = 0
             else:
-                self._log_verify_diagnostics()
+                self._log_verify_diagnostics(extra=f"drag_ok={drag_ok}")
 
         self._last_verified_text = pasted_text
         return pasted_text, verify_rc, pbpaste_rc
@@ -351,6 +396,10 @@ class PrivateSender(WeChatMessageSender):
         text, copied, read = self._verify()
         if copied or read or text:
             raise RuntimeError("输入框已有草稿或无法确认内容，停止粘贴")
+        if self._used_drag_select:
+            rc2, error2 = super()._focus_input()
+            if rc2:
+                return rc2, error2
         return 0, ""
 
     def _send_return(self, chat_name: str) -> tuple[int, str]:

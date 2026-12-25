@@ -409,6 +409,49 @@ class DesktopControls(MacOSSystemAutomation):
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, up)
         return True
 
+    def drag_select(self, x1: int, y1: int, x2: int, y2: int, steps: int = 10) -> bool:
+        """Select text by dragging inside WeChat's window (works even when Edit has no Select All and Cmd+A is dropped)."""
+        from AppKit import NSWorkspace
+
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if app is None or app.bundleIdentifier() != "com.tencent.xinWeChat":
+            return False
+        ok, rect, _ = self.get_window_rect("WeChat")
+        if not ok or not rect:
+            return False
+        if not (rect.x < x1 < rect.x + rect.width and rect.y < y1 < rect.y + rect.height):
+            return False
+        x2 = max(int(rect.x + 2), min(int(rect.x + rect.width - 2), int(x2)))
+        y2 = max(int(rect.y + 2), min(int(rect.y + rect.height - 2), int(y2)))
+        Quartz.CGWarpMouseCursorPosition((x1, y1))
+        Quartz.CGAssociateMouseAndMouseCursorPosition(True)
+        moved = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (x1, y1), Quartz.kCGMouseButtonLeft)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, moved)
+        time.sleep(0.03)
+        down = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDown, (x1, y1), Quartz.kCGMouseButtonLeft)
+        Quartz.CGEventSetIntegerValueField(down, Quartz.kCGMouseEventClickState, 1)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, down)
+        time.sleep(0.05)
+        n = max(2, steps)
+        prev_x, prev_y = x1, y1
+        for step in range(1, n + 1):
+            frac = step / n
+            nx = int(round(x1 + (x2 - x1) * frac))
+            ny = int(round(y1 + (y2 - y1) * frac))
+            drag = Quartz.CGEventCreateMouseEvent(
+                None, Quartz.kCGEventLeftMouseDragged, (nx, ny), Quartz.kCGMouseButtonLeft
+            )
+            Quartz.CGEventSetIntegerValueField(drag, Quartz.kCGMouseEventDeltaX, nx - prev_x)
+            Quartz.CGEventSetIntegerValueField(drag, Quartz.kCGMouseEventDeltaY, ny - prev_y)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, drag)
+            prev_x, prev_y = nx, ny
+            time.sleep(0.02)
+        up = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseUp, (x2, y2), Quartz.kCGMouseButtonLeft)
+        Quartz.CGEventSetIntegerValueField(up, Quartz.kCGMouseEventClickState, 1)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, up)
+        time.sleep(0.06)
+        return True
+
 
 def _record_non_whitelist(frame, contacts, store: WhitelistStore):
     if not frame or frame.is_service_account_list:

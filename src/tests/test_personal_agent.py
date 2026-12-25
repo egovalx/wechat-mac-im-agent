@@ -526,13 +526,17 @@ def test_private_sender_verify_reads_ax_value_and_falls_back_cleanly():
     assert "全部选择" in menu_script and "复制" in menu_script and "AXMenuItemCmdChar" in menu_script
     assert "whose name is in" not in menu_script
 
-    # 3. After paste, if menu verify still yields empty, retries keycode fallback and reads clipboard
+    # 3. After paste, if menu/Cmd+A verify yields empty (e.g. WeChat 4.x Edit menu has no Select All),
+    # falls back to mouse drag-select across the composer + Edit->Copy menu item
     auto3 = Mock(spec=MacOSSystemAutomation)
+    auto3.get_window_rect.return_value = (True, Rect(335, 33, 1163, 756), "")
+    auto3.drag_select = Mock(return_value=True)
     auto3.run_applescript.side_effect = [(0, "", ""), (0, "", ""), (0, "", ""), (0, "", "")]
-    auto3.get_clipboard_text.side_effect = [(True, ""), (True, "二次回读成功")]
+    auto3.get_clipboard_text.side_effect = [(True, ""), (True, "拖拽回读成功")]
     ps3 = PrivateSender(automation=auto3)
     ps3._read_chat_title = Mock(return_value="测试1")
     ps3._paste(0.3, "测试1")
     text3, v_rc3, p_rc3 = ps3._verify()
-    assert (text3, v_rc3, p_rc3) == ("二次回读成功", 0, 0)
-    assert sender_mod._VERIFY_KEYCODE_FALLBACK_SCRIPT in [c.args[0] for c in auto3.run_applescript.call_args_list]
+    assert (text3, v_rc3, p_rc3) == ("拖拽回读成功", 0, 0)
+    auto3.drag_select.assert_called_once()
+    assert sender_mod._COPY_MENU_SCRIPT in [c.args[0] for c in auto3.run_applescript.call_args_list]
