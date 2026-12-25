@@ -17,13 +17,14 @@
 
 ```mermaid
 flowchart TD
-    subgraph Entry["入口层 (CLI / 原生启动器)"]
-        CLI["run_agent.py\n(mirror / watch / sim / import / allow / deny / contacts / web / demo / doctor)"]
+    subgraph Entry["入口层 (CLI / 原生启动器 / 外部 AI 客户端)"]
+        CLI["run_agent.py\n(mcp / mirror / watch / sim / import / allow / deny / contacts / web / demo / doctor)"]
         CMD["启动模拟微信 / 启动云端模拟微信 / 启动真机镜像模拟 (.command)"]
         SWIFT["scripts/simulator.swift\n(macOS AppKit + WKWebView 双窗口, 支持最小化恢复)"]
+        EXTAI["外部 AI 工具\n(Claude Desktop / Cursor / Antigravity / 自定义 Agent)"]
     end
 
-    subgraph Surface["三运行面适配层"]
+    subgraph Surface["四运行面适配层"]
         subgraph Live["真实 macOS 微信桌面面"]
             CAP["build_adaptive_reader + AdaptiveLayoutParser\n(任意窗口尺寸自适应 >=500×460 + 视觉 OCR)"]
             CTRL["DesktopControls\n(Quartz 窗口内点击 + AppleScript)"]
@@ -31,6 +32,9 @@ flowchart TD
         end
         subgraph Mirror["真机镜像桥接层 (默认只读, 界面可一键切真机发送)"]
             MIR["src/agent/mirror.py\nMirrorBridge (会话归并/保留模拟回复/热白名单/动态真机开关)"]
+        end
+        subgraph MCP["标准 MCP 服务面 (stdio / 127.0.0.1 Streamable HTTP)"]
+            MCPSRV["src/agent/mcp_server.py\nZhihuiMCPServer (JSON-RPC 2.0 · 10 Tools + 4 Resources)"]
         end
         subgraph Sim["隔离模拟微信测试面 (127.0.0.1)"]
             SIMSRV["src/agent/simulator.py\n(FastAPI + /pair + /session + /knowledge/* + /contacts/* + /mirror/*)"]
@@ -65,8 +69,11 @@ flowchart TD
     SWIFT --> SIMSRV
     CLI --> Live
     CLI --> Mirror
+    CLI --> MCPSRV
     CLI --> SIMSRV
+    EXTAI <--> MCPSRV
     CAP --> MIR
+    CAP --> MCPSRV
     MIR <--> SIMSRV
     SIMSRV <--> SIMUI
     SIMSRV --> TAB
@@ -78,6 +85,11 @@ flowchart TD
     MON --> SND
     MON --> WL
     MIR --> WL
+    MCPSRV --> ENG
+    MCPSRV --> SND
+    MCPSRV --> WL
+    MCPSRV --> KB
+    MCPSRV --> MEM
     SND --> CTRL
     SND --> TAB
     CTRL --> TITLE
@@ -206,16 +218,40 @@ sequenceDiagram
 
 ---
 
-## 8. macOS 系统权限对照与已知边界
+## 8. 标准 MCP 服务架构（供外部 AI 工具调用）
 
-### 8.1 macOS 权限对照（兼容 macOS 14 – 27+）
+知回通过 `src/agent/mcp_server.py`（入口 `run_agent.py mcp`）向外暴露标准 **Model Context Protocol (MCP)** 服务，兼容 `2025-06-18` / `2025-03-26` / `2024-11-05` JSON-RPC 2.0 协议，零额外第三方依赖，供 Claude Desktop、Cursor、Antigravity、Windsurf 及自研 Agent 接入。完整客户端配置示例见 [MCP 服务接入指南](mcp.md)。
+
+### 8.1 传输模式与状态共享
+
+- **stdio（默认，推荐）**：`.venv/bin/python run_agent.py mcp [--llm --provider minimax]`，按行传输 UTF-8 JSON-RPC 2.0，所有日志强制走 `stderr`，零端口暴露。
+- **Streamable HTTP**：`.venv/bin/python run_agent.py mcp --transport http --port 8771`，仅监听 `127.0.0.1`（`TrustedHostMiddleware`），提供 `POST /mcp` 与 `GET /health`，配置 `AGENT_MCP_TOKEN` 或 `--token` 时启用常量时间 Bearer 鉴权。
+- **单源热联动**：直接读写同一份 `WhitelistStore`（`data/agent/whitelist.json`）、`Memory`（SQLite）和知识库文件（`AGENT_KNOWLEDGE` 或 `private/knowledge.json`，绝不覆写仓库自带的 `config/agent_demo.json`）；若传入 `--mirror-url`，`read_active_wechat_chat` 可直接复用运行中的真机镜像服务避免重复截图。
+
+### 8.2 暴露的 10 个 Tools 与 4 个 Resources
+
+| 分类 | 接口名 / URI | 输入要点 | 输出要点 |
+| --- | --- | --- | --- |
+| **回复与感知** | `generate_reply` | `chat`, `text`, `kind?`, `save_memory=false` | 完整决策结果（`status`/`intent`/`reply`/`mode`/`sources`/`query`/`calls`/`tokens`）；默认在内存快照推演，不污染记忆 |
+| **回复与感知** | `read_active_wechat_chat` | `limit=20` | 只读返回当前会话标题、是否群聊/白名单、最近消息与侧栏摘要（自动记录白名单外候选） |
+| **受控发送** | `send_wechat_reply` | `chat`, `text`, `dry_run=true` | 默认试运行仅校验不发送；真实发送须 `dry_run=false` + 启动 `--allow-send` + 白名单私聊 + macOS 控制权限 + `PrivateSender` 标题/空草稿校验 |
+| **白名单热管理** | `list_whitelist` / `update_whitelist` | `action: add\|remove`, `name` | 返回最新 `contacts` 与 `candidates`，原子落盘并在运行中的 `watch`/`mirror` 热生效 |
+| **知识库管理** | `search_knowledge` / `import_knowledge` | `query`/`top_k`；或 `raw_text`/`file_path`/`rows`, `mode`, `use_llm` | 检索命中条目；或解析 `.docx`/`.txt`/`.md`/`.json`/粘贴文案并合并落盘热生效 |
+| **记忆与状态** | `get_contact_memory` / `clear_contact_memory` / `get_runtime_status` | `chat`, `limit?` | 返回联系人 `facts` 与 `turns`；或清除记忆；或返回模型、知识库/白名单统计与 macOS 权限状态 |
+| **只读 Resources** | `zhihui://status`、`zhihui://whitelist`、`zhihui://knowledge`、`zhihui://contacts/{chat}/memory` | 标准 `resources/read` URI（支持 URL 编码中文名） | 返回对应 JSON 文档，供外部客户端直接挂载为上下文 |
+
+---
+
+## 9. macOS 系统权限对照与已知边界
+
+### 9.1 macOS 权限对照（兼容 macOS 14 – 27+）
 
 | 能力需求 | macOS 14 – 26 入口（隐私与安全性） | macOS 27+ 入口（隐私与安全性） | 授权要点 |
 | --- | --- | --- | --- |
 | 只读抓取微信窗口（镜像 / 草稿） | **屏幕录制** | **录屏与系统录音** | 勾选启动程序的「终端」（或 IDE），授权后重开终端生效 |
 | 真机自动发送 / 自动切换未读 | **辅助功能** + 自动化（System Events） | **系统与App保护覆盖**（非「无障碍」） | 点 `+` 添加「终端」，macOS 27 会弹出 **4 项风险确认清单**，需依次点击 4 个红色 **「好」** 后，左下角 **「允许系统与App保护覆盖」** 才会亮起可点击；测试完可随时关闭 |
 
-### 8.2 已知边界与扩展方向
+### 9.2 已知边界与扩展方向
 
 - **真机感知边界**：macOS 微信无稳定底层用户 ID，界面识别受重名备注、窗口遮挡、快速滚屏与客户端大改版影响；内置 `AdaptiveLayoutParser` 可自动适配 500×460 及以上任意窗口大小，亦可通过 `AGENT_LAYOUT` 自定义固定布局参数。
 - **多模态扩展**：当前自动回复限定文本消息，语音/文件/图片占位符在前置阶段拦截；扩展方案见 [验收与扩展说明](agent-acceptance.md)（本地转写语音、隔离解析受支持文档、图片敏感信息脱敏后按需 OCR，均复用现有 `Event`、去重与审核链路）。
