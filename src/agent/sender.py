@@ -1,8 +1,11 @@
 """Conservative send policy shared between desktop and isolated test surfaces."""
 
+import time
+
 from wechat_reader.utils.chat_utils import _is_group_chat_name
 
 from src.action.message_sender import TARGET_MISMATCH, WeChatMessageSender
+from src.action.system_automation import MacOSSystemAutomation
 
 from .whitelist import contact_key
 
@@ -88,6 +91,38 @@ class PrivateSender(WeChatMessageSender):
         if copied or read or text:
             raise RuntimeError("输入框已有草稿或无法确认内容，停止粘贴")
         return 0, ""
+
+    def _send_return(self, chat_name: str) -> tuple[int, str]:
+        """On real macOS WeChat 4.x, click the bottom-right Send button directly (works regardless of Enter/Cmd+Enter or IME),
+        and fall back to hardware Return (key code 36) only if the composer still holds text (e.g. WeChat 3.x).
+        """
+        if not isinstance(self.automation, MacOSSystemAutomation):
+            return super()._send_return(chat_name)
+        self._require_target(chat_name)
+        ok, rect, _ = self.automation.get_window_rect("WeChat")
+        if ok and rect and rect.width >= 300 and rect.height >= 200:
+            send_x = int(rect.x + rect.width - 39)
+            send_y = int(rect.y + rect.height - 30)
+            if self.automation.click_at(send_x, send_y):
+                time.sleep(0.35)
+                self._clear_clipboard()
+                remaining, _, _ = self._verify()
+                if not remaining:
+                    return 0, ""
+        # Fallback for WeChat 3.x (no Send button at bottom-right): deselect + hardware Return (key code 36)
+        self._require_target(chat_name)
+        script = '''
+            tell application "System Events"
+                tell process "WeChat"
+                    if not frontmost then error "WeChat is not frontmost"
+                    key code 124
+                    delay 0.05
+                    key code 36
+                end tell
+            end tell
+        '''
+        rc, _, stderr = self.automation.run_applescript(script, timeout=5)
+        return rc, stderr[:200]
 
     def _clear_input(self, chat_name):
         # Upstream normally deletes an unexpected draft and retries. Leave it for manual inspection.

@@ -481,3 +481,21 @@ def test_personal_sender_preserves_existing_text(monkeypatch):
     with pytest.raises(RuntimeError, match="停止重试"):
         sender._clear_input(A)
     sender.automation.run_applescript.assert_not_called()
+
+
+def test_private_sender_clicks_wechat_send_button_on_desktop(monkeypatch):
+    from src.action.system_automation import MacOSSystemAutomation
+
+    auto = Mock(spec=MacOSSystemAutomation)
+    auto.get_window_rect.return_value = (True, Rect(335, 33, 1163, 756), "")
+    auto.click_at.return_value = True
+    sender = PrivateSender(automation=auto)
+    sender._read_chat_title = Mock(return_value="测试1")
+    monkeypatch.setattr(sender, "_clear_clipboard", Mock())
+    monkeypatch.setattr(sender, "_verify", Mock(return_value=("", 0, 0)))
+
+    rc, err = sender._send_return("测试1")
+    assert (rc, err) == (0, "")
+    # Exact center of WeChat 4.x bottom-right Send button: (335+1163-39, 33+756-30) = (1459, 759)
+    auto.click_at.assert_called_once_with(1459, 759)
+    auto.run_applescript.assert_not_called()
