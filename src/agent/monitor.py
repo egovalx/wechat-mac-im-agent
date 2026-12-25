@@ -137,7 +137,7 @@ class Monitor:
             result = self._receive(frame, unread)
             if result.status != "idle":
                 return result
-        if self.switch and frame.window_rect and frame.scale_factor > 0 and not frame.is_service_account_list:
+        if self.switch and frame.window_rect and frame.scale_factor > 0:
             return self._switch_to_new(frame)
         return Decision("idle", "等待白名单新消息")
 
@@ -163,12 +163,20 @@ class Monitor:
             ):
                 continue
             count = self._count(row)
-            # A newly scrolled-in row may carry an old unread badge.
-            increase = count - self.badges.get(key, count)
-            if increase > 0 and self.switch(frame, row):
-                self.selected = (name, increase)
-                self.badges[key] = count
-                return Decision("switch", "切换到新增未读会话")
+            if key in self.badges:
+                increase = count - self.badges[key]
+            else:
+                # A whitelisted chat jumping up from below the fold with a fresh red dot has a same-day (or empty) timestamp;
+                # ignore scrolled-in rows clearly stamped from earlier days.
+                ts = str(getattr(row, "timestamp", "") or "")
+                old_day = any(tok in ts for tok in ("昨天", "前天", "星期", "周", "/", "年", "月"))
+                increase = 0 if old_day else count
+            if increase > 0:
+                if self.switch(frame, row):
+                    self.selected = (name, increase)
+                    self.badges[key] = count
+                    return Decision("switch", f"切换到新增未读会话「{name}」")
+                return Decision("failed", f"检测到「{name}」新增未读，但点击切换未生效")
             if increase <= 0:
                 self.badges[key] = count
         return Decision("idle", "等待新消息")

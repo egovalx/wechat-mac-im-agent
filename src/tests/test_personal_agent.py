@@ -331,6 +331,52 @@ def test_only_click_new_badges_and_recheck_title(agent):
     assert agent.memory.context(B, 2)[1] == [("今天收费多少", "")]
 
 
+def test_switch_works_from_official_account_and_below_the_fold_jump(agent):
+    click = Mock(return_value=True)
+    m = Monitor(agent, switch=click)
+    # Sitting on 公众号 (is_service_account_list=True) with only unrelated chats visible initially
+    base = PerceptionResult(
+        "公众号",
+        [ChatMessage("文章推送", "公众号", SenderType.OTHER, "公众号")],
+        [ChatListItem("陌生访客", "hi", "", "17:40", Rect(10, 80, 140, 40))],
+        "",
+        is_service_account_list=True,
+        scale_factor=2,
+        window_rect=Rect(10, 10, 733, 640),
+        debug_info={"test": True},
+    )
+    assert m.step(base).status == "idle"
+    click.assert_not_called()
+
+    # Old unread row scrolled in from yesterday must NOT trigger switch
+    old_day = PerceptionResult(
+        "公众号",
+        base.messages,
+        [ChatListItem(B, "昨天消息", "3", "昨天 18:00", Rect(10, 140, 140, 40))],
+        "",
+        is_service_account_list=True,
+        scale_factor=2,
+        window_rect=Rect(10, 10, 733, 640),
+        debug_info={"test": True},
+    )
+    assert m.step(old_day).status == "idle"
+    click.assert_not_called()
+
+    # Whitelisted contact A jumps to top with a fresh red dot -> switches even while currently viewing 公众号!
+    bumped = PerceptionResult(
+        "公众号",
+        base.messages,
+        [ChatListItem(A, "在吗", "1", "17:44", Rect(10, 80, 140, 40))],
+        "",
+        is_service_account_list=True,
+        scale_factor=2,
+        window_rect=Rect(10, 10, 733, 640),
+        debug_info={"test": True},
+    )
+    assert m.step(bumped).status == "switch"
+    click.assert_called_once_with(bumped, bumped.chat_list_items[0])
+
+
 def test_mac_adapter_layout_and_private_title(tmp_path):
     layout = tmp_path / "layout.json"
     layout.write_text('{"left_boundary": 520}')

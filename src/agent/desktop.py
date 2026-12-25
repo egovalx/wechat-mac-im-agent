@@ -52,6 +52,40 @@ def detect_divider_x(image_path: str) -> tuple[int, int, int | None]:
 class AdaptiveLayoutParser(BotLayoutParser):
     """Auto-adapt sidebar boundary and header/input zones to arbitrary resized WeChat windows."""
 
+    def _parse_chat_list(self, left_elements, image_path: str = ""):
+        rows = super()._parse_chat_list(left_elements, image_path)
+        if not rows or not image_path:
+            return rows
+        import numpy as np
+        from PIL import Image
+        from scipy import ndimage
+
+        try:
+            with Image.open(image_path) as image:
+                strip = image.crop((0, 0, self._scaled_left_boundary, image.height))
+                r, g, b = np.asarray(strip.convert("RGB"), dtype=np.int16).transpose(2, 0, 1)
+            labels, _ = ndimage.label((r > 195) & (r - g > 45) & (r - b > 45))
+            regions = ndimage.find_objects(labels)
+            h_img, w_img = labels.shape
+            for row in rows:
+                if row.unread_count:
+                    continue
+                x, y = row.rect.x, row.rect.y
+                y1, y2 = max(0, y - 28), min(h_img, y + 20)
+                x1, x2 = max(0, x - 56), min(w_img, x + 6)
+                if y1 >= y2 or x1 >= x2:
+                    continue
+                corner = labels[y1:y2, x1:x2]
+                for label, pixels in zip(*np.unique(corner, return_counts=True)):
+                    if label and pixels >= 20:
+                        ys, xs = regions[label - 1]
+                        if xs.stop - xs.start <= 56 and ys.stop - ys.start <= 48:
+                            row.unread_count = "1"
+                            break
+        except Exception:
+            pass
+        return rows
+
     def parse(self, elements, image_path: str):
         base = self.profile
         try:
