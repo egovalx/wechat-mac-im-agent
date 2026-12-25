@@ -153,7 +153,7 @@ AGENT_OCR_MAX_TOKENS=4096
 | AGENT_POLL_SECONDS / AGENT_LAYOUT | 轮询间隔及窗口布局文件 |
 | AGENT_ALLOW_SEND | 真实发送总开关，默认关闭 |
 
-**知识库**　复制 [示例资料](config/agent_demo.json) 到 `private/knowledge.json`，或直接通过模拟微信控制台右上角**「导入资料」界面**上传 Word（`.docx`）/ `.txt` / `.md` 或粘贴任意文案，由云端大模型自动整理为标准知识条目并支持热更新测试与导出 `knowledge.json`；也可用命令行批量转换：`.venv/bin/python run_agent.py import 业务资料.docx --out private/knowledge.json --llm --provider qwen`，最后在 `.env` 设置 `AGENT_KNOWLEDGE=private/knowledge.json`。每项包含标题、关键词和内容。云端先做意图识别、指代消解和独立问题改写，再从本地选择至多三条资料作答。离线用关键词和会话主题做规则匹配。时间类问题通过本机时钟获取日期和时间。模型没有任意命令执行权限。
+**知识库**　复制 [示例资料](config/agent_demo.json) 到 `private/knowledge.json`，或直接通过模拟微信控制台右上角**「导入资料」界面**上传 Word（`.docx`）/ `.txt` / `.md` 或粘贴任意文案，由云端大模型自动整理为标准知识条目并支持热更新测试与导出 `knowledge.json`；也可用命令行批量转换：`.venv/bin/python run_agent.py import 业务资料.docx --out private/knowledge.json --llm --provider qwen`，最后在 `.env` 设置 `AGENT_KNOWLEDGE=private/knowledge.json`。每项包含标题、关键词和内容。云端先做意图识别、指代消解和独立问题改写，再从本地选择至多三条资料作答。资料不足时，回复模型可以自主调用只读 `search_knowledge` 或 `get_contact_memory` 工具，工具结果会回填到同一轮上下文并参与事实核验，最多执行两轮。离线用关键词和会话主题做规则匹配。时间类问题通过本机时钟获取日期和时间。模型没有任意命令执行权限。
 
 **记忆**　助手只保留通过过滤的最近 200 轮记录，每次按配置取最近若干轮。仅演示回答和已确认的实际回复会作为已答内容。明确表达的称呼、偏好、备注会单独保存，例如「叫我小满」「我喜欢青瓷」「记住周五联系」。草稿和实际发送分别存放在 `data/agent/preview.db` 和 `data/agent/live.db`，均为本机明文 SQLite。截图在临时目录轮换，正常退出时清理。异常退出后请检查残留文件。停止监听后可按备注名清除该联系人的助手记忆。
 

@@ -54,8 +54,9 @@ class MirrorBridge:
         if rows is not None:
             self.agent.rows = [dict(r) for r in rows]
         elif not self.agent.rows:
-            # Fall back to demo KB if user has not configured AGENT_KNOWLEDGE yet
-            self.agent.rows = load_knowledge(ROOT / "config" / "agent_demo.json")
+            # Prefer knowledge uploaded via the console, else fall back to the demo KB
+            saved = ROOT / "private" / "knowledge.json"
+            self.agent.rows = load_knowledge(saved if saved.exists() else ROOT / "config" / "agent_demo.json")
         # Always boot in safe read-only mode; live sending requires explicit in-UI opt-in.
         self.monitor = Monitor(self.agent, sender=None, refresh=None, switch=None)
         self._reader_factory = reader_factory
@@ -357,6 +358,7 @@ class MirrorBridge:
             self._push_event_locked(
                 "检索",
                 f"{chat_name} · 改写「{decision.query[:40]}」· 依据：{src_text}"
+                + (f" · 工具：{'、'.join(getattr(decision, 'tools', []) or [])}" if getattr(decision, "tools", None) else "")
                 + (f" · {decision.calls}次/{decision.tokens}tok" if decision.calls else ""),
             )
         if decision.status in ("draft", "demo") and decision.reply and chat_name in self._chats:
