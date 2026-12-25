@@ -408,7 +408,7 @@ class WeChatMessageSender(MessageSender):
         try:
             # 主重试循环：每次失败都从头开始
             for attempt in range(3):
-                delay = 0.3 if attempt < 2 else 0.8
+                delay = 0.15 if attempt < 2 else 0.6
                 label = f"attempt {attempt + 1}/3"
                 is_match, pasted_text, err = _try_once(delay, label)
 

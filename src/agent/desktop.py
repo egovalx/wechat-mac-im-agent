@@ -491,26 +491,35 @@ class VisionClient(_QwenAPIClient):
 class DesktopControls(MacOSSystemAutomation):
     """Use native Quartz/AppKit APIs already installed with the reader for low-latency WeChat control."""
 
-    def get_frontmost_app(self, app_name: str) -> tuple[bool, str]:
-        if app_name != "WeChat":
-            return super().get_frontmost_app(app_name)
+    @staticmethod
+    def _wechat_is_frontmost() -> bool:
+        """微信是否在前台：NSWorkspace 报的不是微信时再看微信进程 isActive。
+
+        实测（macOS + 豆包在前台时）：AppleScript「set frontmost to true」后 System Events 认为
+        WeChat 已前台、微信 isActive=True，但 NSWorkspace.frontmostApplication() 仍返回豆包。
+        以前 get_frontmost_app 判 True、click_at 却判 False，发送时报「focus 失败: 点击输入框失败」。
+        """
         try:
-            from AppKit import NSApplicationActivateIgnoringOtherApps, NSRunningApplication, NSWorkspace
+            from AppKit import NSRunningApplication, NSWorkspace
 
             front = NSWorkspace.sharedWorkspace().frontmostApplication()
             if front is not None and front.bundleIdentifier() == "com.tencent.xinWeChat":
-                return True, "WeChat"
+                return True
             apps = NSRunningApplication.runningApplicationsWithBundleIdentifier_("com.tencent.xinWeChat")
-            if apps:
-                apps[0].activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
-                for _ in range(14):
-                    time.sleep(0.025)
-                    front = NSWorkspace.sharedWorkspace().frontmostApplication()
-                    if front is not None and front.bundleIdentifier() == "com.tencent.xinWeChat":
-                        return True, "WeChat"
+            return bool(apps and apps[0].isActive())
         except Exception:
-            pass
-        return super().get_frontmost_app(app_name)
+            return False
+
+    def get_frontmost_app(self, app_name: str) -> tuple[bool, str]:
+        if app_name != "WeChat":
+            return super().get_frontmost_app(app_name)
+        if self._wechat_is_frontmost():
+            return True, "WeChat"
+        # 直接走 AppleScript 的 set frontmost（AppKit 的 activateWithOptions_ 在新版 macOS 后台进程里会被忽略，白等 0.35s）
+        ok, info = super().get_frontmost_app(app_name)
+        if ok or self._wechat_is_frontmost():
+            return True, "WeChat"
+        return ok, info
 
     def get_window_rect(self, app_name: str):
         if app_name != "WeChat":
@@ -543,10 +552,7 @@ class DesktopControls(MacOSSystemAutomation):
         return super().get_window_rect(app_name)
 
     def click_at(self, x, y):
-        from AppKit import NSWorkspace
-
-        app = NSWorkspace.sharedWorkspace().frontmostApplication()
-        if app is None or app.bundleIdentifier() != "com.tencent.xinWeChat":
+        if not self._wechat_is_frontmost():
             return False
         ok, rect, _ = self.get_window_rect("WeChat")
         if not ok or not rect or not (rect.x < x < rect.x + rect.width and rect.y < y < rect.y + rect.height):
@@ -567,10 +573,7 @@ class DesktopControls(MacOSSystemAutomation):
 
     def drag_select(self, x1: int, y1: int, x2: int, y2: int, steps: int = 5) -> bool:
         """Select text by dragging inside WeChat's window (works even when Edit has no Select All and Cmd+A is dropped)."""
-        from AppKit import NSWorkspace
-
-        app = NSWorkspace.sharedWorkspace().frontmostApplication()
-        if app is None or app.bundleIdentifier() != "com.tencent.xinWeChat":
+        if not self._wechat_is_frontmost():
             return False
         ok, rect, _ = self.get_window_rect("WeChat")
         if not ok or not rect:

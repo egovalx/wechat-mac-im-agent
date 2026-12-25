@@ -31,16 +31,23 @@ def _window_id(windows, pid, rect):
 
 def window_header(rect, path):
     import Quartz as q
-    from AppKit import NSWorkspace
+    from AppKit import NSRunningApplication, NSWorkspace
     from Foundation import NSURL
 
     session = q.CGSessionCopyCurrentDictionary()
     app = NSWorkspace.sharedWorkspace().frontmostApplication()
-    if (not session or session.get("CGSSessionScreenIsLocked") or app is None
-            or app.bundleIdentifier() != "com.tencent.xinWeChat" or rect.height < 52):
+    wx_apps = NSRunningApplication.runningApplicationsWithBundleIdentifier_("com.tencent.xinWeChat")
+    if app is not None and app.bundleIdentifier() == "com.tencent.xinWeChat":
+        pid = app.processIdentifier()
+    elif wx_apps and wx_apps[0].isActive():
+        # NSWorkspace 有时不刷新（豆包在前台时用 AppleScript 激活微信后它仍报豆包，但微信 isActive=True）
+        pid = wx_apps[0].processIdentifier()
+    else:
+        return False
+    if not session or session.get("CGSSessionScreenIsLocked") or rect.height < 52:
         return False
     windows = q.CGWindowListCopyWindowInfo(q.kCGWindowListOptionOnScreenOnly, q.kCGNullWindowID)
-    window_id = _window_id(windows or [], app.processIdentifier(), rect)
+    window_id = _window_id(windows or [], pid, rect)
     if not window_id:
         return False
     frame = q.CGWindowListCreateImage(((rect.x, rect.y), (rect.width, 52)),

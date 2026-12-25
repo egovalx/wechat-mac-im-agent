@@ -1,7 +1,10 @@
 """Conservative send policy shared between desktop and isolated test surfaces."""
 
 import logging
+import os
+import tempfile
 import time
+import unicodedata
 
 from wechat_reader.utils.chat_utils import _is_group_chat_name
 
@@ -12,31 +15,23 @@ from .whitelist import contact_key
 
 _logger = logging.getLogger("src.message_sender")
 
-_AX_READ_COMPOSER_SCRIPT = '''
-    tell application "System Events"
-        tell process "WeChat"
-            if not frontmost then return ""
-            try
-                set fe to value of attribute "AXFocusedUIElement"
-                set r to (value of attribute "AXRole" of fe) as text
-                if r is in {"AXTextArea", "AXTextField"} then
-                    set v to value of attribute "AXValue" of fe
-                    if v is not missing value then
-                        set ph to ""
-                        try
-                            set phVal to value of attribute "AXPlaceholderValue" of fe
-                            if phVal is not missing value then set ph to phVal as text
-                        end try
-                        set txt to v as text
-                        if txt is not ph then return txt
-                    end if
-                end if
-            end try
-            return ""
-        end tell
-    end tell
-'''
+# 微信 4.x 的输入框是自绘控件（radium/xeditor）：AX 读不到内容，编辑菜单里也没有「全选」，
+# 全选+拷贝的剪贴板回读在它上面拿不到文字。所以真机上的回读改成：截当前微信窗口，裁出
+# 输入框文字区，做 Vision OCR。下面是裁剪参数（单位 pt）：
+# - 输入框贴着窗口底部，底边距窗口底约 13pt，下方工具栏（表情/文件/截图/语音/发送按钮）高约 43pt；
+# - 输入框顶边是横跨聊天区的一条 1pt 灰色边框线，按行覆盖率检测；检测不到时按固定高度退回。
+_COMPOSER_TOOLBAR_PT = 50
+_COMPOSER_FALLBACK_TOP_PT = 140
+_COMPOSER_BORDER_COVERAGE = 0.72
+_COMPOSER_BORDER_GRAY = (205, 242)  # 浅色主题下边框灰度（输入框内背景约 250）
 
+# 空输入框（点过/聚焦后）会显示浅灰占位提示「长按鼠标 语音输入」，OCR 会把它读出来，
+# 不能当成已输入的草稿；按文字和下笔灰度两道过滤（真实输入文字是深色笔画，灰度 < 120）。
+_COMPOSER_PLACEHOLDER_KEYS = frozenset({"长按鼠标语音输入"})
+_COMPOSER_INK_GRAY = 120
+_COMPOSER_INK_MIN_RATIO = 0.005
+
+# 只有模拟器（TabControls）还会走这条剪贴板回读：在编辑菜单里点 复制/拷贝，再读剪贴板
 _VERIFY_MENU_SCRIPT = '''
     tell application "System Events"
         tell process "WeChat"
@@ -127,116 +122,56 @@ _VERIFY_MENU_SCRIPT = '''
     end tell
 '''
 
-_COPY_MENU_SCRIPT = '''
-    tell application "System Events"
-        tell process "WeChat"
-            if not frontmost then error "WeChat is not frontmost"
-            set didCopy to false
-            try
-                click menu item "拷贝" of menu 1 of menu bar item "编辑" of menu bar 1
-                set didCopy to true
-            on error
-                try
-                    click menu item "复制" of menu 1 of menu bar item "编辑" of menu bar 1
-                    set didCopy to true
-                on error
-                    try
-                        click menu item "Copy" of menu 1 of menu bar item "Edit" of menu bar 1
-                        set didCopy to true
-                    on error
-                        try
-                            repeat with mbi in (every menu bar item of menu bar 1)
-                                try
-                                    if (name of mbi) is in {"编辑", "編輯", "Edit"} then
-                                        repeat with mi in (every menu item of menu 1 of mbi)
-                                            set ch to ""
-                                            try
-                                                set v to value of attribute "AXMenuItemCmdChar" of mi
-                                                if v is not missing value then set ch to v as text
-                                            end try
-                                            set mods to -1
-                                            try
-                                                set v to value of attribute "AXMenuItemCmdModifiers" of mi
-                                                if v is missing value then
-                                                    set mods to 0
-                                                else
-                                                    set mods to v
-                                                end if
-                                            end try
-                                            if (ch is "C" or ch is "c") and mods is 0 then
-                                                try
-                                                    click mi
-                                                    set didCopy to true
-                                                end try
-                                                exit repeat
-                                            end if
-                                        end repeat
-                                        exit repeat
-                                    end if
-                                end try
-                            end repeat
-                        end try
-                    end try
-                end try
-            end try
-            if not didCopy then
-                key code 8 using command down
-            end if
-            delay 0.08
-        end tell
-    end tell
-'''
 
-_VERIFY_ARROW_SELECT_SCRIPT = '''
-    tell application "System Events"
-        tell process "WeChat"
-            if not frontmost then error "WeChat is not frontmost"
-            key code 125 using command down
-            delay 0.08
-            key code 126 using {command down, shift down}
-            delay 0.15
-        end tell
-    end tell
-'''
+def _composer_match_key(text: str) -> str:
+    """OCR 比对用的归一化：忽略全半角、大小写、空白和标点/符号（OCR 的标点、emoji 常和原文不一样）。"""
+    normalized = unicodedata.normalize("NFKC", text or "").lower()
+    return "".join(
+        ch for ch in normalized
+        if not ch.isspace() and unicodedata.category(ch)[0] not in {"P", "S", "Z", "C"}
+    )
 
-_VERIFY_DIAG_SCRIPT = '''
-    tell application "System Events"
-        tell process "WeChat"
-            set roleStr to "unknown"
-            set valLen to -1
-            try
-                set fe to value of attribute "AXFocusedUIElement"
-                set roleStr to (value of attribute "AXRole" of fe) as text
-                set v to value of attribute "AXValue" of fe
-                if v is not missing value then set valLen to length of (v as text)
-            end try
-            set itemList to ""
-            try
-                repeat with mbi in (every menu bar item of menu bar 1)
-                    try
-                        if (name of mbi) is in {"编辑", "編輯", "Edit"} then
-                            repeat with mi in (every menu item of menu 1 of mbi)
-                                try
-                                    set nm to name of mi
-                                    if nm is not missing value then
-                                        set ch to ""
-                                        try
-                                            set cv to value of attribute "AXMenuItemCmdChar" of mi
-                                            if cv is not missing value then set ch to (cv as text)
-                                        end try
-                                        set itemList to itemList & (nm as text) & "(" & ch & "),"
-                                    end if
-                                end try
-                            end repeat
-                            exit repeat
-                        end if
-                    end try
-                end repeat
-            end try
-            return "role=" & roleStr & " ax_len=" & valLen & " edit=[" & itemList & "]"
-        end tell
-    end tell
-'''
+
+def _filter_composer_items(items, gray) -> list[str]:
+    """过滤输入框 OCR 结果：丢掉空输入框的浅灰占位提示（如「长按鼠标 语音输入」）等非输入内容。"""
+    lines = []
+    for item in items:
+        text = (getattr(item, "text", "") or "").strip()
+        if not text:
+            continue
+        if _composer_match_key(text) in _COMPOSER_PLACEHOLDER_KEYS:
+            continue
+        bbox = getattr(item, "bbox", None)
+        if bbox is not None and gray is not None:
+            region = gray[bbox.y:bbox.y + bbox.height, bbox.x:bbox.x + bbox.width]
+            if region.size and (region < _COMPOSER_INK_GRAY).mean() < _COMPOSER_INK_MIN_RATIO:
+                continue  # 没有深色笔画：占位提示一类的浅灰文字，不是真正输入的内容
+        lines.append(text)
+    return lines
+
+
+def _composer_crop(image, divider_x: int | None, scale: float):
+    """从整窗截图里裁出输入框的文字区域（不含上方消息列表和下方工具栏）。"""
+    import numpy as np
+
+    width, height = image.size
+    left = (divider_x + round(3 * scale)) if divider_x else round(width * 0.262)
+    left = max(0, min(int(left), width - 40))
+    right = max(left + 40, width - round(3 * scale))
+    bottom = max(1, height - round(_COMPOSER_TOOLBAR_PT * scale))
+
+    top = None
+    gray = np.asarray(image.convert("L"), dtype=np.int16)
+    span_left = min(right - 1, left + round(20 * scale))
+    low, high = _COMPOSER_BORDER_GRAY
+    for y in range(round(height * 0.35), bottom):
+        row = gray[y, span_left:right]
+        if row.size and ((row >= low) & (row <= high)).mean() >= _COMPOSER_BORDER_COVERAGE:
+            top = y + round(2 * scale)
+            break
+    if top is None or top >= bottom - round(20 * scale):
+        top = max(0, height - round(_COMPOSER_FALLBACK_TOP_PT * scale))
+    return image.crop((int(left), int(top), int(right), int(bottom)))
 
 
 class PrivateSender(WeChatMessageSender):
@@ -245,8 +180,6 @@ class PrivateSender(WeChatMessageSender):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._last_verified_text = ""
-        self._expect_nonempty = False
-        self._used_drag_select = False
 
     def _require_target(self, chat_name):
         actual = self._read_chat_title()
@@ -259,60 +192,49 @@ class PrivateSender(WeChatMessageSender):
             raise RuntimeError(TARGET_MISMATCH)
 
     def _paste(self, delay: float, chat_name: str) -> tuple[int, str]:
-        """Prefer fast direct Edit->Paste click (1 IPC call), falling back to menu scan & key code 9."""
+        """Prefer WeChat's native Edit->Paste menu item (by localized name or Cmd+V attribute), fallback to key code 9."""
         self._require_target(chat_name)
-        self._expect_nonempty = True
         script = f'''
             tell application "System Events"
                 tell process "WeChat"
                     if not frontmost then error "WeChat is not frontmost"
                     set pasted to false
                     try
-                        click menu item "粘贴" of menu 1 of menu bar item "编辑" of menu bar 1
-                        set pasted to true
-                    on error
-                        try
-                            click menu item "Paste" of menu 1 of menu bar item "Edit" of menu bar 1
-                            set pasted to true
-                        on error
+                        repeat with mbi in (every menu bar item of menu bar 1)
                             try
-                                repeat with mbi in (every menu bar item of menu bar 1)
-                                    try
-                                        if (name of mbi) is in {{"编辑", "編輯", "Edit"}} then
-                                            repeat with mi in (every menu item of menu 1 of mbi)
-                                                set nm to ""
-                                                try
-                                                    set v to name of mi
-                                                    if v is not missing value then set nm to v as text
-                                                end try
-                                                set ch to ""
-                                                try
-                                                    set v to value of attribute "AXMenuItemCmdChar" of mi
-                                                    if v is not missing value then set ch to v as text
-                                                end try
-                                                set mods to -1
-                                                try
-                                                    set v to value of attribute "AXMenuItemCmdModifiers" of mi
-                                                    if v is missing value then
-                                                        set mods to 0
-                                                    else
-                                                        set mods to v
-                                                    end if
-                                                end try
-                                                if (nm is in {{"粘贴", "貼上", "Paste"}}) or ((ch is "V" or ch is "v") and mods is 0) then
-                                                    try
-                                                        click mi
-                                                        set pasted to true
-                                                    end try
-                                                    exit repeat
-                                                end if
-                                            end repeat
+                                if (name of mbi) is in {{"编辑", "編輯", "Edit"}} then
+                                    repeat with mi in (every menu item of menu 1 of mbi)
+                                        set nm to ""
+                                        try
+                                            set v to name of mi
+                                            if v is not missing value then set nm to v as text
+                                        end try
+                                        set ch to ""
+                                        try
+                                            set v to value of attribute "AXMenuItemCmdChar" of mi
+                                            if v is not missing value then set ch to v as text
+                                        end try
+                                        set mods to -1
+                                        try
+                                            set v to value of attribute "AXMenuItemCmdModifiers" of mi
+                                            if v is missing value then
+                                                set mods to 0
+                                            else
+                                                set mods to v
+                                            end if
+                                        end try
+                                        if (nm is in {{"粘贴", "貼上", "Paste"}}) or ((ch is "V" or ch is "v") and mods is 0) then
+                                            try
+                                                click mi
+                                                set pasted to true
+                                            end try
                                             exit repeat
                                         end if
-                                    end try
-                                end repeat
+                                    end repeat
+                                    exit repeat
+                                end if
                             end try
-                        end try
+                        end repeat
                     end try
                     if not pasted then
                         key code 9 using command down
@@ -324,126 +246,91 @@ class PrivateSender(WeChatMessageSender):
         rc, _, stderr = self.automation.run_applescript(script, timeout=5)
         return rc, stderr[:200]
 
-    def _read_focused_ax_text(self) -> str:
-        """Read non-empty text directly from WeChat's focused AXTextArea/AXTextField when exposed by Qt/AppKit."""
-        rc, stdout, _ = self.automation.run_applescript(_AX_READ_COMPOSER_SCRIPT, timeout=3)
-        if rc != 0 or not stdout:
-            return ""
-        text = stdout.rstrip("\r\n")
-        return text if text.strip() else ""
+    @staticmethod
+    def _divider_x(image_path: str) -> int | None:
+        """聊天列表和聊天区的分隔线 x 像素（复用读者的布局检测，失败时返回 None 走比例兜底）。"""
+        try:
+            from src.agent.desktop import detect_divider_x
 
-    def _log_verify_diagnostics(self, extra: str = "") -> None:
-        rc, stdout, stderr = self.automation.run_applescript(_VERIFY_DIAG_SCRIPT, timeout=3)
-        info = stdout.strip() if rc == 0 and stdout.strip() else f"diag_rc={rc} err={stderr[:120]}"
-        suffix = f" {extra}" if extra else ""
-        _logger.error("[Sender] verify 回读为空，诊断信息: %s%s", info, suffix)
+            _, _, divider = detect_divider_x(image_path)
+            return divider
+        except Exception:
+            return None
 
-    def _drag_select_composer(self) -> bool:
-        """Select all text in WeChat 4.x's composer by mouse drag (bottom-right -> top-left)."""
-        drag = getattr(self.automation, "drag_select", None)
-        if not callable(drag):
-            return False
-        ok, rect, _ = self.automation.get_window_rect("WeChat")
-        if not ok or rect is None or rect.width < 300 or rect.height < 200:
-            return False
-        # Start 14pt above the green Send button (inside bottom-right of composer),
-        # drag past the top-left of the composer while Qt holds mouse capture so every line is selected.
-        x1 = int(rect.x + rect.width - 24)
-        y1 = int(rect.y + rect.height - 56)
-        x2 = int(rect.x + max(60, int(rect.width * 0.12)))
-        y2 = int(rect.y + max(80, rect.height - max(150, int(rect.height * 0.30))))
-        return bool(drag(x1, y1, x2, y2))
+    def _read_composer_by_ocr(self) -> tuple[bool, str]:
+        """截微信窗口并对输入框文字区做 Vision OCR，返回 (OCR 是否成功执行, 读到的文字)。"""
+        try:
+            ok, rect, err = self.automation.get_window_rect("WeChat")
+            if not ok or rect is None or rect.width < 400 or rect.height < 300:
+                _logger.error("[Sender] OCR 校验：获取微信窗口坐标失败: %s", err or rect)
+                return False, ""
+            with tempfile.TemporaryDirectory(prefix="wechat_composer_ocr_") as tmp:
+                shot = os.path.join(tmp, "window.png")
+                captured, capture_err = self.automation.capture_screen(rect, shot)
+                if not captured or not os.path.exists(shot):
+                    _logger.error("[Sender] OCR 校验：微信窗口截图失败: %s", capture_err)
+                    return False, ""
+                from PIL import Image
+
+                with Image.open(shot) as raw:
+                    image = raw.convert("RGB")
+                scale = image.width / rect.width if rect.width else 2.0
+                crop = _composer_crop(image, self._divider_x(shot), scale)
+                crop_path = os.path.join(tmp, "composer.png")
+                crop.save(crop_path)
+                import numpy as np
+                from wechat_reader.ocr.vision_ocr import VisionOCREngine
+
+                gray = np.asarray(crop.convert("L"), dtype=np.int16)
+                items = VisionOCREngine().recognize(crop_path)
+            lines = _filter_composer_items(items, gray)
+            return True, "\n".join(lines).strip()
+        except Exception as exc:
+            _logger.error("[Sender] OCR 校验异常: %s", exc)
+            return False, ""
 
     def _verify(self) -> tuple[str, int, int]:
-        """Verify composer text with low latency:
-        - On DesktopControls (drag_select available): drag-select composer + direct Edit->Copy (~0.25s) first,
-          avoiding slow dead AXValue / Edit->Select-All scans on WeChat 4.x.
-        - If still empty right after a paste (or when drag_select is unavailable): fall back to AXValue,
-          Edit menu Select All + Copy, and Cmd+Down/Shift+Cmd+Up + Edit->Copy, logging diagnostics on failure.
+        """读取输入框里的文字。
+
+        - 真机（微信 4.x）：输入框是自绘控件，AX 读不到、编辑菜单也没有「全选」，
+          剪贴板回读拿不到内容；改为截输入框区域做 OCR。
+        - 模拟器（TabControls）：沿用剪贴板回读。
         """
-        expect_nonempty = self._expect_nonempty
-        self._expect_nonempty = False
-        self._used_drag_select = False
-        is_desktop = isinstance(self.automation, MacOSSystemAutomation)
-        has_drag = is_desktop and callable(getattr(self.automation, "drag_select", None))
-
-        if has_drag:
-            drag_ok = self._drag_select_composer()
-            if drag_ok:
-                self._used_drag_select = True
-                verify_rc, _, _ = self.automation.run_applescript(_COPY_MENU_SCRIPT, timeout=5)
-                ok, pasted_text = self.automation.get_clipboard_text()
-                pbpaste_rc = 0 if ok else 1
-                if not ok:
-                    pasted_text = ""
-                if pasted_text or not expect_nonempty:
-                    self._last_verified_text = pasted_text
-                    return pasted_text, verify_rc, pbpaste_rc
-            # Only when drag-select returned empty right after a paste: try AXValue / Cmd+A / arrow fallbacks
-            ax_text = self._read_focused_ax_text()
-            if ax_text:
-                self._last_verified_text = ax_text
-                return ax_text, 0, 0
-            self._clear_clipboard()
-            verify_rc, _, _ = self.automation.run_applescript(_VERIFY_MENU_SCRIPT, timeout=5)
-            ok, pasted_text = self.automation.get_clipboard_text()
-            pbpaste_rc = 0 if ok else 1
-            if ok and pasted_text:
-                self._last_verified_text = pasted_text
-                return pasted_text, verify_rc, pbpaste_rc
-            self._clear_clipboard()
-            self.automation.run_applescript(_VERIFY_ARROW_SELECT_SCRIPT, timeout=5)
-            copy_rc3, _, _ = self.automation.run_applescript(_COPY_MENU_SCRIPT, timeout=5)
-            ok3, pasted_text3 = self.automation.get_clipboard_text()
-            if ok3 and pasted_text3:
-                self._last_verified_text = pasted_text3
-                return pasted_text3, copy_rc3, 0
-            self._log_verify_diagnostics(extra=f"drag_ok={drag_ok}")
-            self._last_verified_text = ""
-            return "", verify_rc, pbpaste_rc
-
-        if is_desktop:
-            ax_text = self._read_focused_ax_text()
-            if ax_text:
-                self._last_verified_text = ax_text
-                return ax_text, 0, 0
+        if isinstance(self.automation, MacOSSystemAutomation):
+            ok, text = self._read_composer_by_ocr()
+            self._last_verified_text = text
+            return text, (0 if ok else 1), 0
 
         verify_rc, _, _ = self.automation.run_applescript(_VERIFY_MENU_SCRIPT, timeout=5)
         ok, pasted_text = self.automation.get_clipboard_text()
         pbpaste_rc = 0 if ok else 1
         if not ok:
             pasted_text = ""
-
-        if is_desktop and expect_nonempty and not pasted_text:
-            self._clear_clipboard()
-            self.automation.run_applescript(_VERIFY_ARROW_SELECT_SCRIPT, timeout=5)
-            copy_rc3, _, _ = self.automation.run_applescript(_COPY_MENU_SCRIPT, timeout=5)
-            ok3, pasted_text3 = self.automation.get_clipboard_text()
-            if ok3 and pasted_text3:
-                pasted_text = pasted_text3
-                verify_rc = copy_rc3
-                pbpaste_rc = 0
-            else:
-                self._log_verify_diagnostics(extra="drag_ok=False")
-
         self._last_verified_text = pasted_text
         return pasted_text, verify_rc, pbpaste_rc
 
-    def _focus_input(self):
-        self._expect_nonempty = False
-        rc, error = super()._focus_input()
-        if rc:
-            return rc, error
-        self._clear_clipboard()
-        text, copied, read = self._verify()
-        if copied or read or text:
-            raise RuntimeError("输入框已有草稿或无法确认内容，停止粘贴")
-        if self._used_drag_select:
-            ok, rect, _ = self.automation.get_window_rect("WeChat")
-            if ok and rect is not None:
-                self.automation.click_at(int(rect.x + rect.width * 0.62), int(rect.y + rect.height - 82))
-                time.sleep(0.04)
-        return 0, ""
+    @staticmethod
+    def _clipboard_text_matches(expected: str, actual: str) -> bool:
+        """比对预期文本和回读文本。OCR 与原文标点/emoji 可能有出入，长消息还可能因滚动只读到可见的一段。"""
+        exp = _composer_match_key(expected)
+        act = _composer_match_key(actual)
+        if not exp:
+            return not act
+        if act == exp:
+            return True
+        # 输入框可视行数有限：只读到预期文本里连续的一段（开头/中间/结尾）时也算匹配
+        if len(act) >= min(len(exp), 24) and act in exp:
+            return True
+        # OCR 偶发个别字识别偏差：较长文本按相似度放行
+        if len(act) >= 16 and abs(len(act) - len(exp)) <= max(2, len(exp) // 10):
+            import difflib
+
+            if difflib.SequenceMatcher(None, act, exp).ratio() >= 0.92:
+                return True
+        return False
+
+    # 粘贴前不再单独截图+OCR 预检输入框是否为空（每次约 0.6s）：若框里原本有草稿，
+    # 粘贴后的 _verify() 比对会对不上，_clear_input() 直接抛错停止重试，不会误发或清掉草稿。
 
     def _send_return(self, chat_name: str) -> tuple[int, str]:
         """On real macOS WeChat 4.x, click the bottom-right Send button directly (works regardless of Enter/Cmd+Enter or IME),
@@ -457,14 +344,18 @@ class PrivateSender(WeChatMessageSender):
             send_x = int(rect.x + rect.width - 39)
             send_y = int(rect.y + rect.height - 30)
             if self.automation.click_at(send_x, send_y):
-                time.sleep(0.22)
-                self._clear_clipboard()
-                remaining, _, _ = self._verify()
-                if not remaining:
-                    return 0, ""
+                # 发送后回读：输入框清空才算发出去；给两次机会（含第一次没点中/界面清空较慢的情况）
+                for wait in (0.35, 0.5):
+                    time.sleep(wait)
+                    self._clear_clipboard()
+                    remaining, verify_rc, _ = self._verify()
+                    if verify_rc != 0:
+                        return -1, "已点击发送按钮，但发送后无法确认输入框状态（截图/OCR 失败）"
+                    if not remaining:
+                        return 0, ""
             # Ensure focus returns to composer (deselecting any highlight) before Return fallback
             self.automation.click_at(int(rect.x + rect.width * 0.62), int(rect.y + rect.height - 82))
-            time.sleep(0.06)
+            time.sleep(0.1)
         # Fallback for WeChat 3.x (no Send button at bottom-right): deselect + hardware Return (key code 36)
         self._require_target(chat_name)
         script = '''
@@ -483,5 +374,6 @@ class PrivateSender(WeChatMessageSender):
     def _clear_input(self, chat_name):
         # Upstream normally deletes an unexpected draft and retries. Leave it for manual inspection.
         if not self._last_verified_text:
-            raise RuntimeError("输入框未粘贴成功（未获焦点或被输入法拦截），停止重试")
-        raise RuntimeError(f"输入内容与生成结果不一致（读到 {len(self._last_verified_text)} 字），停止重试")
+            raise RuntimeError("输入框回读为空（OCR 没读到输入框里的文字，可能未粘贴成功或截图/OCR 失败），停止重试")
+        preview = self._last_verified_text[:40]
+        raise RuntimeError(f"输入内容与生成结果不一致（读到 {len(self._last_verified_text)} 字：{preview!r}），停止重试")

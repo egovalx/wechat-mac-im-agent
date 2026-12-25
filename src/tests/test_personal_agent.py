@@ -470,19 +470,6 @@ def test_replaying_the_same_tail_does_not_duplicate_a_reply(agent):
     assert len(agent.memory.context(A, 5)[1]) == 1
 
 
-def test_personal_sender_preserves_existing_text(monkeypatch):
-    from src.action.message_sender import WeChatMessageSender
-
-    sender = PrivateSender(automation=Mock())
-    monkeypatch.setattr(WeChatMessageSender, "_focus_input", lambda self: (0, ""))
-    monkeypatch.setattr(sender, "_verify", lambda: ("手写草稿", 0, 0))
-    with pytest.raises(RuntimeError, match="草稿"):
-        sender._focus_input()
-    with pytest.raises(RuntimeError, match="停止重试"):
-        sender._clear_input(A)
-    sender.automation.run_applescript.assert_not_called()
-
-
 def test_private_sender_clicks_wechat_send_button_on_desktop(monkeypatch):
     from src.action.system_automation import MacOSSystemAutomation
 
@@ -499,48 +486,6 @@ def test_private_sender_clicks_wechat_send_button_on_desktop(monkeypatch):
     # Exact center of WeChat 4.x bottom-right Send button: (335+1163-39, 33+756-30) = (1459, 759)
     auto.click_at.assert_called_once_with(1459, 759)
     auto.run_applescript.assert_not_called()
-
-
-def test_private_sender_verify_reads_ax_value_and_falls_back_cleanly():
-    from src.action.system_automation import MacOSSystemAutomation
-    from src.agent import sender as sender_mod
-
-    # 1. Direct AXFocusedUIElement AXValue succeeds without needing clipboard copy
-    auto = Mock(spec=MacOSSystemAutomation)
-    auto.run_applescript.return_value = (0, "你好呀！有什么可以帮你的吗？😊\n", "")
-    ps = PrivateSender(automation=auto)
-    text, v_rc, p_rc = ps._verify()
-    assert (text, v_rc, p_rc) == ("你好呀！有什么可以帮你的吗？😊", 0, 0)
-    assert auto.run_applescript.call_count == 1
-    auto.get_clipboard_text.assert_not_called()
-
-    # 2. When AXValue is empty, falls back to Edit menu (复制/拷贝/全部选择/CmdChar) -> clipboard
-    auto2 = Mock(spec=MacOSSystemAutomation)
-    auto2.run_applescript.side_effect = [(0, "\n", ""), (0, "", "")]
-    auto2.get_clipboard_text.return_value = (True, "回复内容")
-    ps2 = PrivateSender(automation=auto2)
-    text2, v_rc2, p_rc2 = ps2._verify()
-    assert (text2, v_rc2, p_rc2) == ("回复内容", 0, 0)
-    assert auto2.run_applescript.call_count == 2
-    menu_script = auto2.run_applescript.call_args_list[1].args[0]
-    assert "全部选择" in menu_script and "复制" in menu_script and "AXMenuItemCmdChar" in menu_script
-    assert "whose name is in" not in menu_script
-
-    # 3. On DesktopControls (drag_select available), fast-path drag-select + direct Edit->Copy runs first
-    # without wasting extra AXValue or Select-All menu scans
-    auto3 = Mock(spec=MacOSSystemAutomation)
-    auto3.get_window_rect.return_value = (True, Rect(335, 33, 1163, 756), "")
-    auto3.drag_select = Mock(return_value=True)
-    auto3.run_applescript.side_effect = [(0, "", ""), (0, "", "")]
-    auto3.get_clipboard_text.return_value = (True, "拖拽回读成功")
-    ps3 = PrivateSender(automation=auto3)
-    ps3._read_chat_title = Mock(return_value="测试1")
-    ps3._paste(0.3, "测试1")
-    text3, v_rc3, p_rc3 = ps3._verify()
-    assert (text3, v_rc3, p_rc3) == ("拖拽回读成功", 0, 0)
-    auto3.drag_select.assert_called_once()
-    assert auto3.run_applescript.call_count == 2  # 1 paste + 1 direct Copy (no wasted AX/Select-All calls)
-    assert auto3.run_applescript.call_args_list[1].args[0] == sender_mod._COPY_MENU_SCRIPT
 
 
 def test_review_sends_polite_handoff_reply_on_live_monitor(agent, cfg):
@@ -635,3 +580,130 @@ def test_local_pending_confirm_skips_cloud_vision_and_guards_concurrent_incoming
         message_candidates=[reply_el, incoming_below],
     )
     assert pipe.confirm_pending_local(A, "有手捏陶、拉坯和釉下彩绘三门体验课。") is None
+
+
+def test_personal_sender_stops_after_paste_when_composer_mismatch(monkeypatch):
+    # 粘贴前的空框预检已取消（省一次整窗截图+OCR）；框里原本有草稿时粘贴后内容对不上，
+    # 由 _clipboard_text_matches 判不匹配 -> _clear_input 抛错停止重试，不会误发。
+    sender = PrivateSender(automation=Mock())
+    assert "_focus_input" not in PrivateSender.__dict__
+    assert not sender._clipboard_text_matches("你好呀", "手写草稿你好呀")
+    sender._last_verified_text = "手写草稿你好呀"
+    with pytest.raises(RuntimeError, match="停止重试"):
+        sender._clear_input(A)
+    sender.automation.run_applescript.assert_not_called()
+
+
+def test_private_sender_send_button_rechecks_composer_and_fails_closed(monkeypatch):
+    from src.action.system_automation import MacOSSystemAutomation
+
+    auto = Mock(spec=MacOSSystemAutomation)
+    auto.get_window_rect.return_value = (True, Rect(335, 33, 1163, 756), "")
+    auto.click_at.return_value = True
+    sender = PrivateSender(automation=auto)
+    sender._read_chat_title = Mock(return_value="测试1")
+    monkeypatch.setattr(sender, "_clear_clipboard", Mock())
+    monkeypatch.setattr("src.agent.sender.time.sleep", lambda *_: None)
+
+    # 第一次回读输入框还没清空（清空较慢），再查一次为空 → 视为发送成功，不误走回车兜底
+    monkeypatch.setattr(sender, "_verify", Mock(side_effect=[("你好", 0, 0), ("", 0, 0)]))
+    assert sender._send_return("测试1") == (0, "")
+    auto.click_at.assert_called_once_with(1459, 759)
+    auto.run_applescript.assert_not_called()
+
+    # 发送后 OCR 失败读不到输入框：返回未确认（rc<0），不再当成功、也不拿回车去重发
+    auto.click_at.reset_mock()
+    monkeypatch.setattr(sender, "_verify", Mock(return_value=("", 1, 0)))
+    rc, err = sender._send_return("测试1")
+    assert rc < 0 and "无法确认" in err
+    auto.run_applescript.assert_not_called()
+
+
+def test_private_sender_verify_uses_composer_ocr_on_desktop(monkeypatch):
+    from src.action.system_automation import MacOSSystemAutomation
+
+    # 真机（微信 4.x 自绘输入框）：回读走 OCR，不再依赖 AX / 编辑菜单 / 剪贴板
+    auto = Mock(spec=MacOSSystemAutomation)
+    ps = PrivateSender(automation=auto)
+    monkeypatch.setattr(ps, "_read_composer_by_ocr", Mock(return_value=(True, "你好呀～有什么可以帮你的吗？")))
+    assert ps._verify() == ("你好呀～有什么可以帮你的吗？", 0, 0)
+    auto.run_applescript.assert_not_called()
+    auto.get_clipboard_text.assert_not_called()
+    ps._read_composer_by_ocr.assert_called_once_with()
+
+    # OCR 没成功执行（截图/窗口坐标失败）：返回非 0 状态，调用方按“无法确认”处理
+    ps2 = PrivateSender(automation=auto)
+    monkeypatch.setattr(ps2, "_read_composer_by_ocr", Mock(return_value=(False, "")))
+    assert ps2._verify() == ("", 1, 0)
+
+
+def test_private_sender_verify_uses_clipboard_on_simulator():
+    class _TabAuto:
+        def __init__(self):
+            self.scripts = []
+
+        def run_applescript(self, script, timeout=5):
+            self.scripts.append(script)
+            return 0, "", ""
+
+        def get_clipboard_text(self):
+            return True, "回复内容"
+
+    auto = _TabAuto()
+    ps = PrivateSender(automation=auto)
+    assert ps._verify() == ("回复内容", 0, 0)
+    assert len(auto.scripts) == 1 and "拷贝" in auto.scripts[0]
+
+
+def test_composer_crop_excludes_toolbar_and_message_area():
+    """按微信 4.x 实测比例（2326x1512 截图）：自动找输入框顶边框，裁掉底部工具栏和上方消息区。"""
+    from PIL import Image, ImageDraw
+    from src.agent.sender import _composer_crop
+
+    image = Image.new("RGB", (2326, 1512), (250, 250, 250))
+    draw = ImageDraw.Draw(image)
+    draw.line((606, 1225, 2320, 1226), fill=(223, 223, 223), width=2)  # 输入框顶边框
+    draw.rectangle((650, 1426, 1250, 1460), fill=(40, 40, 40))  # 底部工具栏图标
+    crop = _composer_crop(image, divider_x=600, scale=2.0)
+    assert crop.size[0] == 2320 - 606  # 左边避开聊天列表分隔线，右边留 3pt 边距
+    assert 178 <= crop.size[1] <= 185  # 顶边=边框行+2pt 内边距，底边避开工具栏
+    assert crop.convert("L").getextrema()[0] > 200  # 底部工具栏的深色图标没有被裁进来
+
+    # 找不到顶边框（如深色主题/异常截图）：退回固定高度估算，仍然避开底部工具栏
+    plain = Image.new("RGB", (2326, 1512), (250, 250, 250))
+    fallback = _composer_crop(plain, divider_x=None, scale=2.0)
+    assert fallback.size == (2320 - round(2326 * 0.262), 1412 - 1232)
+
+
+def test_composer_ocr_filters_placeholder_hint_but_keeps_real_text():
+    """空输入框聚焦后微信会显示浅灰占位提示「长按鼠标 语音输入」，不能当成草稿。"""
+    import numpy as np
+    from src.agent.sender import _filter_composer_items
+
+    gray = np.full((100, 400), 250, dtype=np.int16)
+    gray[20:45, 30:260] = 205  # 浅灰占位提示的笔画
+    gray[60:95, 30:320] = 30  # 深色真正输入的笔画
+
+    def item(text, x, y, w, h):
+        return SimpleNamespace(text=text, bbox=Rect(x=x, y=y, width=w, height=h))
+
+    items = [item("长按鼠标 语音输入", 30, 20, 230, 25), item("你好呀～有什么可以帮你的吗？", 30, 60, 290, 35)]
+    assert _filter_composer_items(items, gray) == ["你好呀～有什么可以帮你的吗？"]
+    # 即使文字不是已知占位提示，没有深色笔画的浅灰字（水印/提示）也一律不算输入内容
+    assert _filter_composer_items([item("随便什么提示", 30, 20, 230, 25)], gray) == []
+    # 文字恰好是占位提示时也过滤（双保险）
+    dark = np.full((100, 400), 250, dtype=np.int16)
+    dark[20:45, 30:260] = 30
+    assert _filter_composer_items([item("长按鼠标 语音输入", 30, 20, 230, 25)], dark) == []
+
+
+def test_private_sender_match_tolerates_ocr_punctuation_and_visible_scroll_window():
+    assert PrivateSender._clipboard_text_matches("你好呀～有什么可以帮你的吗？", "你好呀~有什么可以帮你的吗?")
+    assert PrivateSender._clipboard_text_matches("你好呀！有什么可以帮你的吗？😊", "你好呀，有什么可以帮你的吗")
+    assert PrivateSender._clipboard_text_matches("完全不同的一句话", "你好呀～有什么可以帮你的吗？") is False
+
+    long_text = "这是一条比较长的回复，用来验证输入框滚动时只读到可见的一段文字也能通过校验。" * 2
+    visible_suffix = long_text[-30:]
+    assert PrivateSender._clipboard_text_matches(long_text, visible_suffix)
+    assert PrivateSender._clipboard_text_matches(long_text, "这是一条比较长的回复，用来验证输入框滚动时只读到可见的一段文字也能通过校验。")
+    assert PrivateSender._clipboard_text_matches(long_text, "毫不相关的短文本") is False
