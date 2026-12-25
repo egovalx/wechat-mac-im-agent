@@ -265,14 +265,28 @@ def test_live_send_requires_opt_in(agent):
 
 
 @pytest.mark.parametrize(
-    "changed", [None, frame("旧", "新", name=B), frame("旧", "新", ">本人已回复"), frame("旧", "新", "追加")]
+    "changed",
+    [None, frame("旧", "新", name=B), frame("旧", "新", ">本人已回复"), frame("旧", "新", "追加"), frame("旧", "新", "新")],
 )
 def test_pre_submit_recheck(agent, changed):
     sender = Mock()
     m = Monitor(agent, sender=sender, refresh=lambda: changed)
     m.step(frame("旧"))
-    assert m.step(frame("旧", "新")).status == "stale"
+    decision = m.step(frame("旧", "新"))
+    assert decision.status == "stale" and "（" in decision.intent
     sender.send.assert_not_called()
+
+
+def test_pre_submit_recheck_tolerates_top_bubble_crop_and_older_ocr_jitter(agent):
+    sender = Mock()
+    sender.send.return_value = ActionResult(True)
+    # Recheck drops top partial bubble and alters an old bubble above the incoming anchor -> must STILL send
+    recheck = frame("旧1变体", ">之前回过", "周末有哪些陶艺课程？")
+    m = Monitor(agent, sender=sender, refresh=lambda: recheck)
+    m.step(frame("顶部半截", "旧1", ">之前回过"))
+    decision = m.step(frame("顶部半截", "旧1", ">之前回过", "周末有哪些陶艺课程？"))
+    assert decision.status == "pending"
+    sender.send.assert_called_once()
 
 
 def test_confirm_only_new_self_bubble_no_resend(agent):

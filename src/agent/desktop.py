@@ -98,6 +98,34 @@ class AdaptivePerceptionPipeline(BotPerceptionPipeline):
         # Threshold > 6 catches light-mode #FFFFFF incoming bubbles on #F5F5F5 canvas (diff=10)
         return float(np.mean(np.any(diff > 6, axis=2)))
 
+    def recheck_frame(self):
+        """Fast pre-submit recheck: reuse verified last frame when pixels above composer are completely unchanged."""
+        last_shot = getattr(self, "_last_screenshot", None)
+        last_frame = getattr(self, "_last_perception", None)
+        if last_shot and last_shot.exists() and last_frame and last_frame.messages:
+            try:
+                cap = self.capture.capture()
+                if (
+                    cap
+                    and cap.window_rect.width >= self.MIN_WINDOW_WIDTH
+                    and cap.window_rect.height >= self.MIN_WINDOW_HEIGHT
+                ):
+                    curr_hash = self._compute_hash(cap.image_path)
+                    if curr_hash == self._last_hash:
+                        return replace(last_frame, screenshot_path=cap.image_path, window_rect=cap.window_rect)
+                    # Check title bar + full chat message area (y < 0.78) for any chat switch or new bubble
+                    pane_diff = self._check_pixel_diff(str(last_shot), cap.image_path, (0.25, 0.0, 1.0, 0.78))
+                    if pane_diff < 0.00015:
+                        return replace(last_frame, screenshot_path=cap.image_path, window_rect=cap.window_rect)
+            except Exception:
+                pass
+        prev = self.always_use_api
+        self.always_use_api = True
+        try:
+            return self.perceive()
+        finally:
+            self.always_use_api = prev
+
 
 def build_adaptive_reader(cfg) -> BotPerceptionPipeline:
     """Create a perception pipeline that automatically adapts to any usable resized WeChat window."""
@@ -280,6 +308,8 @@ def watch(cfg, *, send, switch, once, ui=False, ui_port=8769):
             controls = DesktopControls()
 
             def refresh():
+                if hasattr(reader, "recheck_frame"):
+                    return reader.recheck_frame()
                 reader.always_use_api = True
                 try:
                     return reader.perceive()

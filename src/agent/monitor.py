@@ -87,8 +87,21 @@ def signature(frame):
     return [(m.sender_type, m.message_type, m.text, m.account, m.chatroom_id) for m in frame.messages]
 
 
-def _same_frame_messages(old, current, chat):
-    return len(old) == len(current) and all(_same_bubble(a, b, chat) for a, b in zip(old, current))
+def _unchanged_tail(old, current, chat):
+    """Verify the bottom incoming burst and its anchor bubble did not change during generation."""
+    if not old or not current:
+        return False
+    if not _same_bubble(old[-1], current[-1], chat):
+        return False
+    if appended(old, current, chat):
+        return False
+    tail_other = 0
+    for msg in reversed(old):
+        if msg.sender_type != SenderType.OTHER or msg.sender == "自己":
+            break
+        tail_other += 1
+    check_n = min(len(old), len(current), tail_other + 1)
+    return all(_same_bubble(a, b, chat) for a, b in zip(old[-check_n:], current[-check_n:]))
 
 
 def frame_event_id(frame):
@@ -223,12 +236,19 @@ class Monitor:
             return decision
 
         checked = self.refresh()
-        if (
-            not usable(checked, self.agent.cfg.contacts)
-            or contact_key(checked.chat_name) != contact_key(chat)
-            or not _same_frame_messages(frame.messages, checked.messages, chat)
-        ):
+        stale_reason = ""
+        if checked is None:
+            stale_reason = "复核截图不可用"
+        elif not usable(checked, self.agent.cfg.contacts):
+            stale_reason = "复核会话不满足白名单私聊条件"
+        elif contact_key(checked.chat_name) != contact_key(chat):
+            stale_reason = f"发送前窗口已切换至「{checked.chat_name}」"
+        elif not _unchanged_tail(frame.messages, checked.messages, chat):
+            stale_reason = "生成期间会话出现新消息或变动"
+
+        if stale_reason:
             decision.status = "stale"
+            decision.intent = f"{decision.intent}（{stale_reason}）"
         else:
             self.agent.memory.status(chat, event.id, "pending")
             self.pending[chat] = (event.id, decision.reply, time.monotonic())

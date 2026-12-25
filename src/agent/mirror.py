@@ -122,6 +122,8 @@ class MirrorBridge:
     def _default_refresh(self):
         if self._reader is None:
             return None
+        if hasattr(self._reader, "recheck_frame"):
+            return self._reader.recheck_frame()
         prev = getattr(self._reader, "always_use_api", False)
         self._reader.always_use_api = True
         try:
