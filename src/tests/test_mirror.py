@@ -127,3 +127,14 @@ def test_adaptive_divider_detection_across_resized_window_widths(tmp_path):
         assert (w, h) == (width, height)
         assert found is not None and abs(found - divider) <= 2
 
+
+def test_build_adaptive_reader_lowers_both_capture_and_pipeline_min_dimensions(monkeypatch):
+    from src.agent.desktop import build_adaptive_reader
+
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "synthetic")
+    cfg = Settings.load(demo=True, isolated=True)
+    reader = build_adaptive_reader(cfg)
+    assert reader.MIN_WINDOW_WIDTH == 500 and reader.MIN_WINDOW_HEIGHT == 460
+    assert reader.capture.min_effective_width == 500 and reader.capture.min_effective_height == 460
+
+

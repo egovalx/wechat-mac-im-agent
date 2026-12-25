@@ -79,8 +79,10 @@ def build_adaptive_reader(cfg) -> BotPerceptionPipeline:
     reader._api_client = VisionClient(cfg)
     if not cfg.layout:
         reader.layout = AdaptiveLayoutParser(reader.layout.profile)
+    # Allow compact Mac WeChat 4.x windows down to 500x460 while still rejecting the ~280x380 login QR window.
+    reader.MIN_WINDOW_WIDTH = 500
+    reader.MIN_WINDOW_HEIGHT = 460
     if hasattr(reader, "capture"):
-        # Allow compact Mac WeChat 4.x windows down to 500x460 while still rejecting the ~280x380 login QR window.
         reader.capture.min_effective_width = 500
         reader.capture.min_effective_height = 460
     return reader
