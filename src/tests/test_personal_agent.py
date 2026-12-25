@@ -526,20 +526,21 @@ def test_private_sender_verify_reads_ax_value_and_falls_back_cleanly():
     assert "全部选择" in menu_script and "复制" in menu_script and "AXMenuItemCmdChar" in menu_script
     assert "whose name is in" not in menu_script
 
-    # 3. After paste, if menu/Cmd+A verify yields empty (e.g. WeChat 4.x Edit menu has no Select All),
-    # falls back to mouse drag-select across the composer + Edit->Copy menu item
+    # 3. On DesktopControls (drag_select available), fast-path drag-select + direct Edit->Copy runs first
+    # without wasting extra AXValue or Select-All menu scans
     auto3 = Mock(spec=MacOSSystemAutomation)
     auto3.get_window_rect.return_value = (True, Rect(335, 33, 1163, 756), "")
     auto3.drag_select = Mock(return_value=True)
-    auto3.run_applescript.side_effect = [(0, "", ""), (0, "", ""), (0, "", ""), (0, "", "")]
-    auto3.get_clipboard_text.side_effect = [(True, ""), (True, "拖拽回读成功")]
+    auto3.run_applescript.side_effect = [(0, "", ""), (0, "", "")]
+    auto3.get_clipboard_text.return_value = (True, "拖拽回读成功")
     ps3 = PrivateSender(automation=auto3)
     ps3._read_chat_title = Mock(return_value="测试1")
     ps3._paste(0.3, "测试1")
     text3, v_rc3, p_rc3 = ps3._verify()
     assert (text3, v_rc3, p_rc3) == ("拖拽回读成功", 0, 0)
     auto3.drag_select.assert_called_once()
-    assert sender_mod._COPY_MENU_SCRIPT in [c.args[0] for c in auto3.run_applescript.call_args_list]
+    assert auto3.run_applescript.call_count == 2  # 1 paste + 1 direct Copy (no wasted AX/Select-All calls)
+    assert auto3.run_applescript.call_args_list[1].args[0] == sender_mod._COPY_MENU_SCRIPT
 
 
 def test_review_sends_polite_handoff_reply_on_live_monitor(agent, cfg):
@@ -559,3 +560,78 @@ def test_review_sends_polite_handoff_reply_on_live_monitor(agent, cfg):
     assert decision.status == "pending" and "99元" in decision.intent
     assert "99" not in decision.reply and "确认" in decision.reply
     sender.send.assert_called_once_with(decision.reply, chat_name=A, reference=None)
+
+
+def test_vision_client_downscales_retina_png_to_jpeg_and_bounds_timeout(cfg, monkeypatch, tmp_path):
+    import base64
+    import io
+    from PIL import Image
+
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "synthetic")
+    img_path = tmp_path / "retina.png"
+    Image.new("RGB", (2326, 1512), color=(245, 245, 245)).save(img_path, format="PNG")
+    mime, encoded = VisionClient._encode_for_vision(str(img_path))
+    assert mime == "image/jpeg"
+    decoded = Image.open(io.BytesIO(base64.b64decode(encoded)))
+    assert decoded.size == (1280, 832)
+    client = VisionClient(replace(cfg, timeout=25))
+    assert client._client.timeout == 12 and client._client.max_retries == 0
+
+
+def test_local_pending_confirm_skips_cloud_vision_and_guards_concurrent_incoming(tmp_path):
+    from types import SimpleNamespace
+    from PIL import Image
+    from src.agent.desktop import AdaptivePerceptionPipeline, profile
+    from src.layout.layout_parser import UILayout
+    from src.models.base import OCRTextElement, Point
+
+    shot = tmp_path / "sent.png"
+    Image.new("RGB", (1163, 756), color=(245, 245, 245)).save(shot, format="PNG")
+    pipe = AdaptivePerceptionPipeline(profile(None))
+    pipe._last_perception = frame("你好", "有什么课程？")
+    pipe.capture = Mock()
+    pipe.capture.capture.return_value = SimpleNamespace(
+        image_path=str(shot), window_rect=Rect(0, 0, 1163, 756), scale_factor=2.0
+    )
+    pipe.ocr = Mock()
+    pipe.ocr.recognize.return_value = []
+    pipe.layout = Mock()
+
+    # 1. Bottom-most bubble is our green self bubble matching expected reply -> confirms locally (0 cloud calls)
+    self_rect = Rect(720, 500, 320, 48)
+    reply_el = OCRTextElement(
+        text="有手捏陶拉坯和釉下彩绘三门体验课",
+        bbox=Rect(732, 510, 290, 26),
+        center=Point(877, 523),
+        confidence=0.98,
+    )
+    pipe.layout.parse.return_value = UILayout(
+        chat_name=A,
+        chat_list_items=[],
+        title_elements=[],
+        input_elements=[],
+        timestamp_elements=[],
+        self_bubbles=[self_rect],
+        message_candidates=[reply_el],
+    )
+    confirmed = pipe.confirm_pending_local(A, "有手捏陶、拉坯和釉下彩绘三门体验课。")
+    assert confirmed is not None and confirmed.messages[-1].sender_type == SenderType.SELF
+    assert confirmed.messages[-1].text == "有手捏陶、拉坯和釉下彩绘三门体验课。"
+
+    # 2. If another message appears below our green bubble, fail closed -> returns None to trigger Cloud Vision
+    incoming_below = OCRTextElement(
+        text="那多少钱",
+        bbox=Rect(360, 580, 120, 26),
+        center=Point(420, 593),
+        confidence=0.98,
+    )
+    pipe.layout.parse.return_value = UILayout(
+        chat_name=A,
+        chat_list_items=[],
+        title_elements=[],
+        input_elements=[],
+        timestamp_elements=[],
+        self_bubbles=[self_rect],
+        message_candidates=[reply_el, incoming_below],
+    )
+    assert pipe.confirm_pending_local(A, "有手捏陶、拉坯和釉下彩绘三门体验课。") is None

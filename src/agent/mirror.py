@@ -67,6 +67,8 @@ class MirrorBridge:
         self._lock = threading.Lock()
         self._agent_lock = threading.Lock()
         self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._reset_backoff = False
         self._paused = False
         self._live_send = False
         self._live_switch = False
@@ -96,8 +98,11 @@ class MirrorBridge:
             if self._paused:
                 self.status_text = "已暂停真机镜像"
             else:
+                self._reset_backoff = True
                 self.status_text = "真机自动回复运行中" if self._live_send else "真机只读镜像运行中"
             self.version += 1
+        if not paused:
+            self._wake.set()
 
     def _has_accessibility(self) -> bool:
         if self._accessibility_check is not None:
@@ -199,6 +204,7 @@ class MirrorBridge:
                 self._force_refresh = True
             self._live_send = True
             self._live_switch = want_switch
+            self._reset_backoff = True
             self.agent.cfg = replace(self.agent.cfg, allow_send=True)
             self.monitor.sender = sender
             self.monitor.refresh = refresh
@@ -215,6 +221,7 @@ class MirrorBridge:
                     "已开启白名单未读自动切换" if want_switch else "已关闭白名单未读自动切换（仅回复当前打开的会话）",
                 )
             self.version += 1
+            self._wake.set()
             return {"ok": True, "live_send": True, "live_switch": self._live_switch, "accessibility_missing": False}
 
     def clear_mirror(self) -> None:
@@ -376,7 +383,6 @@ class MirrorBridge:
                 decision=dec_dict,
             )
         elif decision.status == "pending":
-            self._force_refresh = True
             self._push_event_locked(
                 "真机已发",
                 f"{chat_name} · {decision.intent} · 已发往真机（待截图确认） · {decision.reply}",
@@ -385,7 +391,17 @@ class MirrorBridge:
             )
         elif decision.status == "confirmed":
             if self._live_switch:
-                self._force_refresh = True
+                # Only force an immediate refresh if another whitelisted contact already shows an unread badge
+                cur_key = contact_key(chat_name)
+                has_other_unread = any(
+                    contact_key(name) != cur_key
+                    and matches_whitelist(name, self.agent.cfg.contacts)
+                    and int(str(info.get("unread") or "0")) > 0
+                    for name, info in self._chats.items()
+                    if str(info.get("unread") or "").isdecimal()
+                )
+                if has_other_unread:
+                    self._force_refresh = True
             self._push_event_locked(
                 "已确认",
                 f"{chat_name} · 已在真机微信确认发出",
@@ -693,6 +709,7 @@ class MirrorBridge:
 
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3)
         self.memory.db.close()
@@ -748,12 +765,23 @@ class MirrorBridge:
                 self._reader = reader
                 failures = 0
                 while not self._stop.is_set():
+                    with self._lock:
+                        if self._reset_backoff:
+                            failures = 0
+                            self._reset_backoff = False
                     if self._paused:
-                        self._stop.wait(0.5)
+                        self._wake.wait(0.5)
+                        self._wake.clear()
                         continue
                     try:
                         with CaptureLease():
-                            frame = reader.perceive()
+                            frame = None
+                            pending_items = list(self.monitor.pending.items())
+                            if pending_items and hasattr(reader, "confirm_pending_local"):
+                                p_chat, (_, p_reply, _) = pending_items[0]
+                                frame = reader.confirm_pending_local(p_chat, p_reply)
+                            if frame is None:
+                                frame = reader.perceive()
                             res = self.process_frame(frame)
                             failures = failures + 1 if res.get("status") == "error" else 0
                     except CaptureBusy:
@@ -788,7 +816,12 @@ class MirrorBridge:
                         for image in Path(scratch).glob("wechat_capture_*.png"):
                             if image != getattr(reader, "_last_screenshot", None):
                                 image.unlink(missing_ok=True)
-                    delay = min(self.cfg.interval * 2 ** min(failures, 3), max(20.0, self.cfg.interval))
-                    self._stop.wait(delay)
+                    base_interval = min(self.cfg.interval, 1.0)
+                    if failures == 0:
+                        delay = 0.25 if self.monitor.pending else base_interval
+                    else:
+                        delay = min(2.0 * failures, 8.0)
+                    self._wake.wait(delay)
+                    self._wake.clear()
             finally:
                 tempfile.tempdir = prev_temp

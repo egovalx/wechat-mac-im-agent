@@ -275,6 +275,90 @@ class AdaptivePerceptionPipeline(BotPerceptionPipeline):
         finally:
             self.always_use_api = prev
 
+    def confirm_pending_local(self, chat_name: str, expected_reply: str):
+        """Fast local Apple Vision OCR confirmation of our own just-sent green bubble (~0.6s, 0 cloud calls).
+        Falls back (returns None) if another message arrived below it or anything looks ambiguous.
+        """
+        import difflib
+        import re
+
+        from src.models.base import ChatMessage, PerceptionResult, SenderType
+
+        from .knowledge import compact
+        from .whitelist import contact_key
+
+        last_frame = getattr(self, "_last_perception", None)
+        if not last_frame or not expected_reply:
+            return None
+        try:
+            cap = self.capture.capture()
+        except Exception:
+            return None
+        if (
+            not cap
+            or cap.window_rect.width < self.MIN_WINDOW_WIDTH
+            or cap.window_rect.height < self.MIN_WINDOW_HEIGHT
+        ):
+            return None
+        try:
+            elements = self.ocr.recognize(cap.image_path)
+            layout = self.layout.parse(elements, cap.image_path)
+        except Exception:
+            return None
+        if not layout.chat_name or contact_key(layout.chat_name) != contact_key(chat_name):
+            return None
+        if not layout.self_bubbles:
+            return None
+        last_self = max(layout.self_bubbles, key=lambda r: r.y + r.height)
+        bottom_y = last_self.y + last_self.height
+        # Fail closed if any message text appears below our green bubble (possible concurrent incoming reply)
+        if any(el.bbox.y > bottom_y + 8 for el in layout.message_candidates):
+            return None
+        inside = [
+            el
+            for el in layout.message_candidates
+            if (last_self.x - 12 <= el.center.x <= last_self.x + last_self.width + 12)
+            and (last_self.y - 8 <= el.center.y <= bottom_y + 8)
+        ]
+        if not inside:
+            return None
+        inside.sort(key=lambda e: (e.center.y, e.center.x))
+        ocr_text = "".join(e.text for e in inside)
+
+        def _alnum_cjk(val: str) -> str:
+            return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", compact(val))
+
+        a, b = _alnum_cjk(ocr_text), _alnum_cjk(expected_reply)
+        if not a or not b:
+            return None
+        if a != b and difflib.SequenceMatcher(None, a, b).ratio() < 0.78:
+            return None
+
+        scale = getattr(cap, "scale_factor", last_frame.scale_factor)
+        new_msg = ChatMessage(
+            text=expected_reply,
+            sender="自己",
+            sender_type=SenderType.SELF,
+            chat_name=last_frame.chat_name,
+        )
+        confirmed = PerceptionResult(
+            chat_name=last_frame.chat_name,
+            messages=[*last_frame.messages, new_msg],
+            chat_list_items=layout.chat_list_items or last_frame.chat_list_items,
+            screenshot_path=cap.image_path,
+            is_group=last_frame.is_group,
+            window_rect=cap.window_rect,
+            scale_factor=scale,
+            debug_info={**(last_frame.debug_info or {}), "local_confirm": True},
+            is_service_account_list=layout.is_service_account_list,
+        )
+        self._last_perception = confirmed
+        self._last_perception_at = time.monotonic()
+        self._last_screenshot = Path(cap.image_path)
+        self._last_hash = self._compute_hash(cap.image_path)
+        self._consecutive_low_diff = 0
+        return confirmed
+
 
 def build_adaptive_reader(cfg) -> BotPerceptionPipeline:
     """Create a perception pipeline that automatically adapts to any usable resized WeChat window."""
@@ -344,15 +428,36 @@ def check(cfg, control=False, *, allow_empty_contacts=False):
 
 
 class VisionClient(_QwenAPIClient):
-    """Use the upstream screenshot schema and decoder with a configurable output budget."""
+    """Use the upstream screenshot schema and decoder with resized JPEG uploads and bounded timeouts."""
+
+    MAX_IMAGE_WIDTH = 1280
 
     def __init__(self, cfg):
         super().__init__(model=cfg.ocr_model)
         self.limit = cfg.ocr_tokens
-        self._client = self._client.with_options(timeout=cfg.timeout, max_retries=1)
+        # Bound vision timeout so a stalled connection never blocks live reply for 40-50s
+        self._client = self._client.with_options(timeout=min(cfg.timeout, 12), max_retries=0)
+
+    @classmethod
+    def _encode_for_vision(cls, image_path: str) -> tuple[str, str]:
+        import base64
+        import io
+        from PIL import Image
+
+        try:
+            with Image.open(image_path) as im:
+                rgb = im.convert("RGB")
+                if rgb.width > cls.MAX_IMAGE_WIDTH:
+                    new_h = max(1, int(round(rgb.height * (cls.MAX_IMAGE_WIDTH / rgb.width))))
+                    rgb = rgb.resize((cls.MAX_IMAGE_WIDTH, new_h), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                rgb.save(buf, format="JPEG", quality=85)
+                return "image/jpeg", base64.b64encode(buf.getvalue()).decode("ascii")
+        except Exception:
+            return "image/png", cls._image_to_base64(image_path)
 
     def recognize_with_debug(self, image_path):
-        encoded = self._image_to_base64(image_path)
+        mime, encoded = self._encode_for_vision(image_path)
         response = self._client.chat.completions.create(
             model=self.model,
             temperature=0,
@@ -363,7 +468,7 @@ class VisionClient(_QwenAPIClient):
                     "role": "user",
                     "content": [
                         {"type": "text", "text": QWEN_SYSTEM_PROMPT},
-                        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}},
+                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64," + encoded}},
                     ],
                 }
             ],
@@ -384,7 +489,58 @@ class VisionClient(_QwenAPIClient):
 
 
 class DesktopControls(MacOSSystemAutomation):
-    """Use the Quartz dependency already installed with the reader instead of requiring cliclick."""
+    """Use native Quartz/AppKit APIs already installed with the reader for low-latency WeChat control."""
+
+    def get_frontmost_app(self, app_name: str) -> tuple[bool, str]:
+        if app_name != "WeChat":
+            return super().get_frontmost_app(app_name)
+        try:
+            from AppKit import NSApplicationActivateIgnoringOtherApps, NSRunningApplication, NSWorkspace
+
+            front = NSWorkspace.sharedWorkspace().frontmostApplication()
+            if front is not None and front.bundleIdentifier() == "com.tencent.xinWeChat":
+                return True, "WeChat"
+            apps = NSRunningApplication.runningApplicationsWithBundleIdentifier_("com.tencent.xinWeChat")
+            if apps:
+                apps[0].activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+                for _ in range(14):
+                    time.sleep(0.025)
+                    front = NSWorkspace.sharedWorkspace().frontmostApplication()
+                    if front is not None and front.bundleIdentifier() == "com.tencent.xinWeChat":
+                        return True, "WeChat"
+        except Exception:
+            pass
+        return super().get_frontmost_app(app_name)
+
+    def get_window_rect(self, app_name: str):
+        if app_name != "WeChat":
+            return super().get_window_rect(app_name)
+        try:
+            from AppKit import NSRunningApplication
+            from src.models.base import Rect
+
+            apps = NSRunningApplication.runningApplicationsWithBundleIdentifier_("com.tencent.xinWeChat")
+            if apps:
+                pid = apps[0].processIdentifier()
+                windows = Quartz.CGWindowListCopyWindowInfo(
+                    Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements,
+                    Quartz.kCGNullWindowID,
+                )
+                best = None
+                best_area = 0
+                for win in windows or ():
+                    if win.get("kCGWindowOwnerPID") != pid or win.get("kCGWindowLayer") != 0:
+                        continue
+                    b = win.get("kCGWindowBounds") or {}
+                    w, h = int(b.get("Width", 0)), int(b.get("Height", 0))
+                    if w >= 300 and h >= 200 and w * h > best_area:
+                        best_area = w * h
+                        best = Rect(x=int(b.get("X", 0)), y=int(b.get("Y", 0)), width=w, height=h)
+                if best is not None:
+                    return True, best, ""
+        except Exception:
+            pass
+        return super().get_window_rect(app_name)
 
     def click_at(self, x, y):
         from AppKit import NSWorkspace
@@ -399,17 +555,17 @@ class DesktopControls(MacOSSystemAutomation):
         Quartz.CGAssociateMouseAndMouseCursorPosition(True)
         moved = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (x, y), Quartz.kCGMouseButtonLeft)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, moved)
-        time.sleep(0.04)
+        time.sleep(0.015)
         down = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDown, (x, y), Quartz.kCGMouseButtonLeft)
         Quartz.CGEventSetIntegerValueField(down, Quartz.kCGMouseEventClickState, 1)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, down)
-        time.sleep(0.05)
+        time.sleep(0.025)
         up = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseUp, (x, y), Quartz.kCGMouseButtonLeft)
         Quartz.CGEventSetIntegerValueField(up, Quartz.kCGMouseEventClickState, 1)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, up)
         return True
 
-    def drag_select(self, x1: int, y1: int, x2: int, y2: int, steps: int = 10) -> bool:
+    def drag_select(self, x1: int, y1: int, x2: int, y2: int, steps: int = 5) -> bool:
         """Select text by dragging inside WeChat's window (works even when Edit has no Select All and Cmd+A is dropped)."""
         from AppKit import NSWorkspace
 
@@ -427,11 +583,11 @@ class DesktopControls(MacOSSystemAutomation):
         Quartz.CGAssociateMouseAndMouseCursorPosition(True)
         moved = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (x1, y1), Quartz.kCGMouseButtonLeft)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, moved)
-        time.sleep(0.03)
+        time.sleep(0.015)
         down = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDown, (x1, y1), Quartz.kCGMouseButtonLeft)
         Quartz.CGEventSetIntegerValueField(down, Quartz.kCGMouseEventClickState, 1)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, down)
-        time.sleep(0.05)
+        time.sleep(0.025)
         n = max(2, steps)
         prev_x, prev_y = x1, y1
         for step in range(1, n + 1):
@@ -445,11 +601,11 @@ class DesktopControls(MacOSSystemAutomation):
             Quartz.CGEventSetIntegerValueField(drag, Quartz.kCGMouseEventDeltaY, ny - prev_y)
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, drag)
             prev_x, prev_y = nx, ny
-            time.sleep(0.02)
+            time.sleep(0.012)
         up = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseUp, (x2, y2), Quartz.kCGMouseButtonLeft)
         Quartz.CGEventSetIntegerValueField(up, Quartz.kCGMouseEventClickState, 1)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, up)
-        time.sleep(0.06)
+        time.sleep(0.03)
         return True
 
 
