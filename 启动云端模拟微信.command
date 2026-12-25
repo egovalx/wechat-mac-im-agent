@@ -6,8 +6,8 @@ if [[ ! -x .venv/bin/python ]]; then
   read -k 1 "?按任意键关闭…"
   exit 1
 fi
-echo 'MiniMax 云端模拟 · 仅请使用合成消息，运行会产生模型用量。'
-.venv/bin/python run_agent.py sim --windows --llm --provider minimax
+echo '云端模拟模式 · 按 .env 中的 AGENT_PROVIDER（默认通义千问 Qwen）运行，仅请使用合成消息，会产生模型用量。'
+.venv/bin/python run_agent.py sim --windows --llm "$@"
 status=$?
 if [[ $status -ne 0 ]]; then
   echo ""

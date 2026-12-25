@@ -6,8 +6,8 @@ if [[ ! -x .venv/bin/python ]]; then
   read -k 1 "?按任意键关闭…"
   exit 1
 fi
-echo '真机镜像模拟 · 只读同步真实微信，所有自动回复仅落在模拟微信窗口（零风控）。'
-.venv/bin/python run_agent.py mirror --windows --llm --provider minimax
+echo '真机镜像模拟 · 按 .env 中的 AGENT_PROVIDER（默认通义千问 Qwen）运行；默认只读零风控，可在控制台切换真机发送。'
+.venv/bin/python run_agent.py mirror --windows --llm "$@"
 status=$?
 if [[ $status -ne 0 ]]; then
   echo ""
