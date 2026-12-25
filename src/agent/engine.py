@@ -9,6 +9,7 @@ from .knowledge import Plan, clock, compact, estimate, knowledge, measurements, 
 from .memory import Memory, learn
 from .providers import PROVIDERS, chat_options
 from .settings import Settings
+from .whitelist import matches_whitelist
 
 
 @dataclass(frozen=True)
@@ -204,7 +205,7 @@ class Agent:
         self.rows = knowledge(settings.knowledge)
 
     def reject(self, event):
-        if event.chat not in self.cfg.contacts:
+        if not matches_whitelist(event.chat, self.cfg.contacts):
             return "不在白名单"
         if event.kind != "text" or re.match(r"^\[(语音|文件|图片|视频|动画表情)\]", event.text.strip()):
             return "附件待解析"

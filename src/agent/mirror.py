@@ -19,7 +19,7 @@ from .knowledge import knowledge as load_knowledge
 from .memory import Memory
 from .monitor import Monitor, appended
 from .settings import ROOT, Settings
-from .whitelist import WhitelistStore, valid_private_contact
+from .whitelist import WhitelistStore, canonical_contact, contact_key, matches_whitelist, valid_private_contact
 
 
 class MirrorBridge:
@@ -106,8 +106,22 @@ class MirrorBridge:
         """Immediately answer the latest unanswered incoming tail in the simulator (mirror-only, zero risk)."""
         with self._lock:
             self._sync_whitelist_locked()
-            if chat_name not in self.agent.cfg.contacts:
+            if not matches_whitelist(chat_name, self.agent.cfg.contacts):
                 return None
+            # Find the matching mirrored chat even if OCR spelled dashes differently before approval
+            key = contact_key(chat_name)
+            actual_key = next((k for k in self._chats if contact_key(k) == key), None)
+            if actual_key is None:
+                return None
+            canon = canonical_contact(chat_name, self.agent.cfg.contacts)
+            if actual_key != canon:
+                self._chats[canon] = self._chats.pop(actual_key)
+                self._chats[canon]["name"] = canon
+                if actual_key in self._real_tail:
+                    self._real_tail[canon] = self._real_tail.pop(actual_key)
+                if self.active_chat == actual_key:
+                    self.active_chat = canon
+            chat_name = canon
             entry = self._chats.get(chat_name)
             if not entry or entry.get("group") or not entry.get("messages"):
                 return None
@@ -254,11 +268,38 @@ class MirrorBridge:
             entry["preview"] = entry["messages"][-1]["text"]
             entry["time"] = entry["messages"][-1].get("time") or now_hm
 
+    def _canonical_name_locked(self, raw_name: str) -> str:
+        clean = (raw_name or "").strip()
+        if not clean:
+            return ""
+        # Match against active whitelist first, then existing mirrored chats, so OCR dash jitter
+        # (e.g. "昱垚-changl" vs "昱垚--changl") never splits into two chats or drops whitelist.
+        if matches_whitelist(clean, self.agent.cfg.contacts):
+            return canonical_contact(clean, self.agent.cfg.contacts)
+        key = contact_key(clean)
+        for existing in self._chats:
+            if contact_key(existing) == key:
+                return existing
+        return clean
+
+    def _normalize_frame_locked(self, frame: PerceptionResult) -> PerceptionResult:
+        if not frame.chat_name:
+            return frame
+        canon = self._canonical_name_locked(frame.chat_name)
+        if canon == frame.chat_name:
+            return frame
+        msgs = [replace(m, chat_name=canon, sender=canon if m.sender == frame.chat_name else m.sender) for m in frame.messages]
+        rows = [
+            replace(r, nickname=canon) if contact_key(r.nickname) == contact_key(canon) else r
+            for r in frame.chat_list_items
+        ]
+        return replace(frame, chat_name=canon, messages=msgs, chat_list_items=rows)
+
     def _merge_sidebar_locked(self, frame: PerceptionResult) -> None:
         allowed = self.agent.cfg.contacts
         now_hm = time.strftime("%H:%M")
         for row in frame.chat_list_items[:30]:
-            name = (row.nickname or "").strip()
+            name = self._canonical_name_locked(row.nickname or "")
             if not name:
                 continue
             unread_str = str(row.unread_count)
@@ -281,7 +322,7 @@ class MirrorBridge:
                     entry["preview"] = row.last_message_preview
                 if row.timestamp:
                     entry["time"] = row.timestamp
-            if not group and name not in allowed and unread > 0:
+            if not group and not matches_whitelist(name, allowed) and unread > 0:
                 self.whitelist.note_candidate(name, row.last_message_preview or f"{unread} 条未读")
 
         # Fallback: also mirror sidebar rows recognized by the Vision API when local layout missed them
@@ -289,7 +330,7 @@ class MirrorBridge:
         for item in api_list[:30]:
             if not isinstance(item, dict):
                 continue
-            name = str(item.get("nickname") or "").strip()
+            name = self._canonical_name_locked(str(item.get("nickname") or ""))
             if not name or name in self._chats:
                 continue
             unread_str = str(item.get("unread_count") or "")
@@ -304,10 +345,10 @@ class MirrorBridge:
                 "preview": preview,
                 "messages": [],
             }
-            if not group and name not in allowed and unread > 0:
+            if not group and not matches_whitelist(name, allowed) and unread > 0:
                 self.whitelist.note_candidate(name, preview or f"{unread} 条未读")
 
-        if frame.chat_name and not frame.is_group and frame.chat_name not in allowed:
+        if frame.chat_name and not frame.is_group and not matches_whitelist(frame.chat_name, allowed):
             preview = frame.messages[-1].text if frame.messages else ""
             try:
                 valid_private_contact(frame.chat_name)
@@ -326,6 +367,7 @@ class MirrorBridge:
             if not frame.messages and frame.debug_info is None:
                 return {"status": "idle", "intent": "画面未变化"}
 
+            frame = self._normalize_frame_locked(frame)
             self.last_error = ""
             self.status_text = f"真机已连接 · 当前会话：{frame.chat_name or '未知'}"
             self._merge_sidebar_locked(frame)
@@ -335,7 +377,7 @@ class MirrorBridge:
                 self._merge_real_messages_locked(frame.chat_name, frame)
                 if first_seen:
                     self._logged_chats.add(frame.chat_name)
-                    in_wl = frame.chat_name in self.agent.cfg.contacts
+                    in_wl = matches_whitelist(frame.chat_name, self.agent.cfg.contacts)
                     self._push_event_locked(
                         "真机同步",
                         f"已读取会话「{frame.chat_name}」（{len(frame.messages)} 条消息）· "

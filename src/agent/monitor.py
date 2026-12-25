@@ -13,6 +13,7 @@ from src.models.base import PerceptionResult, SenderType
 
 from .engine import Agent, Decision, Event
 from .knowledge import compact
+from .whitelist import contact_key, matches_whitelist
 
 
 def usable(frame, contacts):
@@ -20,16 +21,17 @@ def usable(frame, contacts):
         return False
     name = frame.chat_name
     if (
-        name not in contacts
+        not matches_whitelist(name, contacts)
         or _is_group_chat_name(name)
         or name in {"服务号", "公众号", "订阅号", "微信团队"}
         or any(fragment in name for fragment in ("...", "…", "⋯"))
     ):
         return False
-    if sum(row.nickname == name for row in frame.chat_list_items) > 1:
+    key = contact_key(name)
+    if sum(contact_key(row.nickname) == key for row in frame.chat_list_items) > 1:
         return False
     ref = title_reference(frame)
-    return not (ref and ref.ambiguous) and all(m.chat_name == name for m in frame.messages)
+    return not (ref and ref.ambiguous) and all(contact_key(m.chat_name) == key for m in frame.messages)
 
 
 def appended(old, current, chat):
@@ -85,19 +87,20 @@ class Monitor:
 
     def _switch_to_new(self, frame):
         rows = frame.chat_list_items
-        counts = Counter(row.nickname for row in rows)
+        counts = Counter(contact_key(row.nickname) for row in rows)
         if self.badges is None:
             self.badges = {}
             for row in rows:
-                self.badges[row.nickname] = self._count(row)
+                self.badges[contact_key(row.nickname)] = self._count(row)
             return Decision("idle", "已记录初始未读数")
         for row in rows:
             name = row.nickname
+            key = contact_key(name)
             if (
-                name not in self.agent.cfg.contacts
-                or counts[name] != 1
+                not matches_whitelist(name, self.agent.cfg.contacts)
+                or counts[key] != 1
                 or _is_group_chat_name(name)
-                or name == frame.chat_name
+                or key == contact_key(frame.chat_name)
                 or not name
                 or "…" in name
                 or "..." in name
@@ -105,13 +108,13 @@ class Monitor:
                 continue
             count = self._count(row)
             # A newly scrolled-in row may carry an old unread badge.
-            increase = count - self.badges.get(name, count)
+            increase = count - self.badges.get(key, count)
             if increase > 0 and self.switch(frame, row):
                 self.selected = (name, increase)
-                self.badges[name] = count
+                self.badges[key] = count
                 return Decision("switch", "切换到新增未读会话")
             if increase <= 0:
-                self.badges[name] = count
+                self.badges[key] = count
         return Decision("idle", "等待新消息")
 
     @staticmethod
@@ -122,7 +125,7 @@ class Monitor:
     def _receive(self, frame, unread):
         chat = frame.chat_name
         if self.badges is not None:
-            self.badges[chat] = 0
+            self.badges[contact_key(chat)] = 0
         old = self.previous.get(chat)
         # Only a newly observed sidebar badge authorizes reading the tail of an unseen chat.
         if unread and old is None:

@@ -5,14 +5,39 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import tempfile
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 from wechat_reader.utils.chat_utils import _is_group_chat_name
 
 SYSTEM_CHATS = frozenset({"服务号", "公众号", "订阅号", "微信团队", "文件传输助手"})
+
+
+def contact_key(name: str) -> str:
+    """Normalize benign OCR punctuation jitter (dash count/style, middle dots, spaces) without loosening identity."""
+    s = unicodedata.normalize("NFKC", (name or "").strip())
+    s = re.sub(r"[·・•∙⋅]", "·", s)
+    s = re.sub(r"\s*[-‐‑‒–—―－]+\s*", "-", s)
+    s = re.sub(r"\s+", " ", s)
+    return s
+
+
+def matches_whitelist(name: str, contacts) -> bool:
+    key = contact_key(name)
+    return bool(key) and any(contact_key(c) == key for c in contacts)
+
+
+def canonical_contact(name: str, contacts) -> str:
+    """Return the matching canonical whitelist spelling if present, otherwise the cleaned name."""
+    key = contact_key(name)
+    for c in contacts:
+        if contact_key(c) == key:
+            return c
+    return (name or "").strip()
 
 
 def valid_private_contact(name: str) -> str:
@@ -45,24 +70,44 @@ class WhitelistStore:
             self._write_locked(initial, [])
         self.reload(force=True)
 
+    @staticmethod
+    def _dedupe_contacts(contacts: list[str]) -> list[str]:
+        seen: set[str] = set()
+        result: list[str] = []
+        for c in contacts:
+            if not isinstance(c, str) or not c.strip():
+                continue
+            k = contact_key(c)
+            if k and k not in seen:
+                seen.add(k)
+                result.append(c.strip())
+        return result
+
     def _read_file(self) -> tuple[list[str], list[dict]]:
         try:
             raw = json.loads(self.path.read_text("utf-8"))
             if not isinstance(raw, dict):
                 return [], []
-            contacts = [c for c in raw.get("contacts", []) if isinstance(c, str) and c.strip()]
-            candidates = [
-                item
-                for item in raw.get("candidates", [])
-                if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()
-            ]
-            return list(dict.fromkeys(contacts)), candidates[:30]
+            contacts = self._dedupe_contacts(raw.get("contacts", []))
+            wl_keys = {contact_key(c) for c in contacts}
+            seen_cand: set[str] = set()
+            candidates: list[dict] = []
+            for item in raw.get("candidates", []):
+                if not (isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()):
+                    continue
+                ck = contact_key(item["name"])
+                if ck in wl_keys or ck in seen_cand:
+                    continue
+                seen_cand.add(ck)
+                candidates.append(item)
+            return contacts, candidates[:30]
         except (OSError, json.JSONDecodeError):
             return [], []
 
     def _write_locked(self, contacts: list[str], candidates: list[dict]) -> None:
+        deduped = self._dedupe_contacts(contacts)
         payload = json.dumps(
-            {"contacts": list(dict.fromkeys(contacts)), "candidates": candidates[:30]},
+            {"contacts": deduped, "candidates": candidates[:30]},
             ensure_ascii=False,
             indent=2,
         )
@@ -75,7 +120,7 @@ class WhitelistStore:
                 os.fsync(handle.fileno())
             os.replace(tmp, self.path)
             self._mtime_ns = self.path.stat().st_mtime_ns
-            self._contacts = list(dict.fromkeys(contacts))
+            self._contacts = deduped
             self._candidates = candidates[:30]
         except Exception:
             Path(tmp).unlink(missing_ok=True)
@@ -114,23 +159,27 @@ class WhitelistStore:
 
     def add(self, name: str) -> dict:
         clean = valid_private_contact(name)
+        key = contact_key(clean)
 
         def apply(contacts, candidates):
-            added = clean not in contacts
+            existing = next((c for c in contacts if contact_key(c) == key), None)
+            added = existing is None
+            chosen = existing or clean
             if added:
                 contacts.append(clean)
-            candidates = [c for c in candidates if c["name"] != clean]
-            return contacts, candidates, {"name": clean, "added": added, "contacts": list(contacts)}
+            candidates = [c for c in candidates if contact_key(c["name"]) != key]
+            return contacts, candidates, {"name": chosen, "added": added, "contacts": list(contacts)}
 
         return self._mutate(apply)
 
     def remove(self, name: str) -> dict:
         clean = (name or "").strip()
+        key = contact_key(clean)
 
         def apply(contacts, candidates):
-            removed = clean in contacts
-            contacts = [c for c in contacts if c != clean]
-            return contacts, candidates, {"name": clean, "removed": removed, "contacts": list(contacts)}
+            before = len(contacts)
+            contacts = [c for c in contacts if contact_key(c) != key]
+            return contacts, candidates, {"name": clean, "removed": len(contacts) < before, "contacts": list(contacts)}
 
         return self._mutate(apply)
 
@@ -140,13 +189,14 @@ class WhitelistStore:
             clean = valid_private_contact(name)
         except ValueError:
             return False
+        key = contact_key(clean)
 
         def apply(contacts, candidates):
-            if clean in contacts:
+            if any(contact_key(c) == key for c in contacts):
                 return contacts, candidates, False
             now_str = time.strftime("%H:%M")
-            existed = any(c["name"] == clean for c in candidates)
-            candidates = [c for c in candidates if c["name"] != clean]
+            existed = any(contact_key(c["name"]) == key for c in candidates)
+            candidates = [c for c in candidates if contact_key(c["name"]) != key]
             candidates.insert(0, {"name": clean, "preview": (preview or "")[:60], "seen": now_str})
             return contacts, candidates[:20], not existed
 
