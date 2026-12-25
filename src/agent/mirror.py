@@ -347,9 +347,12 @@ class MirrorBridge:
     def _record_decision_locked(self, chat_name: str, incoming_preview: str, decision, dec_dict: dict) -> None:
         if decision.query:
             src_text = "、".join(decision.sources) if decision.sources else (
-                {"missing": "资料不足，待确认", "clarify": "指代不明，先追问", "chat": "非知识库对话"}.get(
-                    decision.mode, "未引用"
-                )
+                {
+                    "missing": "资料不足，待确认",
+                    "clarify": "指代不明，先追问",
+                    "consult": "软性咨询，自然引导",
+                    "chat": "非知识库对话",
+                }.get(decision.mode, "未引用")
             )
             self._push_event_locked(
                 "检索",

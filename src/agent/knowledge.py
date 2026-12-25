@@ -112,6 +112,22 @@ OUT_OF_SCOPE_RE = re.compile(
     r"天气|气温|下雨|股票|基金|代码|python|javascript|翻译|新闻|电影票|外卖|挂号|医院|机票|酒店|彩票|招聘|应聘|工资|wifi密码|无线网"
 )
 
+HARD_MISSING_FACT_RE = re.compile(
+    r"余位|空位|有位|还有位|名额|剩几|还剩|满了|还有空|"
+    r"退费|退款|退钱|能退|退多少|取消|"
+    r"停车|车位|"
+    r"打折|优惠|折扣|团购|学生价|半价|会员价|便宜点|少算|抹零|"
+    r"发票|开票|专票|普票|收据|报销|"
+    r"运费|邮费|快递多少钱|快递多久|多久送到|顺丰|"
+    r"工作日|周[一二三四五]|平时|"
+    r"多少钱|价格|费用|收费|报价|学费|押金|几点|几号|哪天|地址|在哪|电话|联系方式|微信号"
+)
+
+
+def business_overview(rows) -> list[str]:
+    """Return available KB topic titles (no raw prices/numbers) for natural soft-consulting guidance."""
+    return [row["title"] for row in rows if row.get("title")][:24]
+
 PURE_CHAT_RE = re.compile(
     r"^(?:你好|您好|在吗|在不在|哈喽|hello|hi|早安|早上好|下午好|晚上好|晚安|"
     r"谢谢|多谢|感谢|辛苦了|好的|好哒|好嘞|收到|明白|了解|知道了|嗯+|哦+|ok|好的谢谢|谢谢啦|不客气|"
@@ -195,7 +211,13 @@ def resolve(rows, text, history, planner=None):
         return Plan(query, mode="missing")
     if planner:
         plan = planner(text, history, rows)
-        if plan.mode == "chat" and not plan.titles and not PURE_CHAT_RE.match(compact_text):
+        if plan.mode == "missing" and not plan.titles:
+            # Soft consultative/advisory questions ("情侣约会适合吗"/"送礼推荐") without hard missing-fact queries
+            # should be answered warmly in consult mode instead of a robotic "不确定" template.
+            plan_q = current_question(plan.query)
+            if not OUT_OF_SCOPE_RE.search(query) and not HARD_MISSING_FACT_RE.search(query) and not HARD_MISSING_FACT_RE.search(plan_q):
+                plan = Plan(plan.query or text.strip(), (), "consult")
+        if plan.mode in ("chat", "consult") and not plan.titles and not PURE_CHAT_RE.match(compact_text):
             candidates = [query]
             plan_q = current_question(plan.query)
             if plan_q and plan_q not in candidates:
@@ -205,7 +227,7 @@ def resolve(rows, text, history, planner=None):
                     recovered = local_plan(rows, cand, history)
                     if recovered.mode == "answer" and recovered.titles:
                         return Plan(plan.query or recovered.query, recovered.titles, "answer")
-            if not OUT_OF_SCOPE_RE.search(query):
+            if plan.mode == "chat" and not OUT_OF_SCOPE_RE.search(query):
                 for cand in candidates:
                     stem_titles = _stem_fallback_titles(rows, cand)
                     if stem_titles:

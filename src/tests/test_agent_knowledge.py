@@ -344,3 +344,30 @@ def test_natural_name_memory_and_history_recall_not_blocked(agent):
     d4 = ask(agent, "我刚才问了什么问题？")
     assert d4.status == "demo" and "小满" in d4.reply and "体验课多少钱" in d4.reply
 
+
+def test_soft_consultative_questions_get_warm_guidance_while_hard_facts_stay_guarded(agent):
+    # 1. Soft consultative question ("情侣约会适合来玩吗？") even if planner picks missing -> upgraded to consult
+    c1 = cloud_fixture(
+        agent,
+        '{"mode":"missing","query":"情侣约会去玩合适吗？","titles":[]}',
+        '{"intent":"场景咨询","reply":"非常适合情侣一起来体验呀，动手做完还能互相送给对方留作纪念！想了解周末陶艺课、拉坯体验课或釉下彩绘课都可以问我～"}',
+    )
+    d1 = ask(agent, "情侣约会去玩合适吗？")
+    assert d1.status == "demo" and d1.mode == "consult" and "情侣" in d1.reply
+    gen_payload = json.loads(c1.call_args_list[1].kwargs["messages"][1]["content"])
+    assert "周末陶艺课" in gen_payload["可咨询主题"]
+
+    # 2. Planner directly returning consult works identically, AND hallucinated prices during consult are STILL blocked!
+    cloud_fixture(
+        agent,
+        '{"mode":"consult","query":"送女朋友生日礼物怎么选？","titles":[]}',
+        '{"intent":"推荐建议","reply":"推荐双人套餐只要 199 元，已帮你留好位！"}',
+    )
+    d2 = ask(agent, "送女朋友生日礼物选哪种好？")
+    assert d2.status == "review" and "199元" in d2.intent and "199" not in d2.reply
+
+    # 3. Hard missing facts (parking / discounts / seat availability / weather) NEVER get upgraded to consult
+    c3 = cloud_fixture(agent, '{"mode":"missing","query":"今天能开专票吗？","titles":[]}')
+    d3 = ask(agent, "今天能开专票吗？")
+    assert d3.mode == "missing" and "确认" in d3.reply and c3.call_count == 1
+

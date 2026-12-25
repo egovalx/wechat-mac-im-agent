@@ -143,7 +143,7 @@ async function tick(force=false,reset=false){
    if(r.query){
      if(mode.cloud)log('模型',r.calls?mode.model+' · '+r.calls+' 次请求 · '+r.tokens+' tokens':'本地规则处理');
      log('改写',r.query);
-     log(r.verbatim?'原文':'资料',r.sources.join('、')||({missing:'资料不足，待确认',clarify:'指代不明，先追问',chat:'非知识库对话'}[r.mode]||'未引用'));
+     log(r.verbatim?'原文':'资料',r.sources.join('、')||({missing:'资料不足，待确认',clarify:'指代不明，先追问',consult:'软性咨询，自然引导',chat:'非知识库对话'}[r.mode]||'未引用'));
    }
    if(force&&r.status==='idle')log('抓取',r.chat+' · 画面中有 '+r.bubbles+' 条消息');
    if(r.status!=='idle'||force)log(statusNames[r.status]||r.status,r.chat+' · '+r.intent+(r.reply?' · '+r.reply:''),
