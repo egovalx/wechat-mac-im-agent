@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import binascii
-import re
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -162,14 +161,15 @@ class TabSession:
         self.request = request
         self.memory = Memory(":memory:")
         self.model = model
-        self._last_frame = None
         self.on_candidate = on_candidate
         # Never inherit desktop contacts, private knowledge paths or permission settings.
         cfg = replace(Settings.load(demo=True, isolated=True), allow_send=True)
         if contacts is not None:
             cfg = replace(cfg, contacts=frozenset(contacts))
         self.controls = TabControls(request)
-        agent = Agent(cfg, self.memory, model or offline, tool_executor=self.execute_tool)
+        # End-user simulator chats do not receive internal runtime tools. Those tools belong to
+        # an authenticated MCP or operator channel and must not expose local state to a contact.
+        agent = Agent(cfg, self.memory, model or offline)
         if rows is not None:
             agent.rows = [dict(r) for r in rows]
         self.monitor = Monitor(
@@ -178,40 +178,6 @@ class TabSession:
             refresh=lambda: self.read("recheck"),
             switch=self.switch,
         )
-
-    def execute_tool(self, name, event):
-        """Execute safe local tools for natural-language requests entered in the simulator chat."""
-        agent = self.monitor.agent
-        if name == "get_runtime_status":
-            provider = self.model.cfg.provider if self.model else "offline"
-            model = self.model.cfg.model if self.model else "规则回复"
-            return (
-                "运行状态",
-                f"当前模拟服务运行正常，模型为 {model}（{provider}），知识库有 {len(agent.rows)} 条，"
-                f"白名单有 {len(agent.cfg.contacts)} 位联系人。模拟器不读取真实微信，也不需要 macOS 微信权限。",
-            )
-        if name == "list_whitelist":
-            contacts = "、".join(sorted(agent.cfg.contacts)) or "暂无联系人"
-            return "白名单查询", f"当前自动回复白名单包括：{contacts}。"
-        if name == "get_contact_memory":
-            facts, turns = self.memory.context(event.chat, agent.cfg.history)
-            fact_text = "、".join(f"{key}是{value}" for key, value in facts.items()) or "暂无长期偏好"
-            turn_text = "；".join(f"问过‘{question}’" for question, _ in turns[-3:] if question)
-            suffix = f" 最近对话：{turn_text}。" if turn_text else "。"
-            return "联系人记忆", f"{event.chat}的记忆是：{fact_text}{suffix}"
-        if name == "read_active_wechat_chat":
-            frame = self._last_frame
-            if frame is None:
-                return "当前会话", "当前还没有可读取的模拟聊天画面。"
-            messages = "；".join(f"{message.sender}：{message.text}" for message in frame.messages[-5:]) or "暂无消息"
-            return "当前会话", f"当前模拟会话是{frame.chat_name}，最近消息：{messages}。"
-        if name == "send_wechat_reply":
-            match = re.search(r"[“\"]([^”\"]+)[”\"]", event.text)
-            text = match.group(1).strip() if match else event.text.strip()
-            if event.chat not in agent.cfg.contacts:
-                return "发送拦截", f"{event.chat}不在白名单内，已拒绝模拟发送。"
-            return "模拟发送", f"已模拟发送给{event.chat}：{text}。这条消息只显示在模拟微信，不会发往真实微信。"
-        return "工具处理", "当前模拟器暂不支持这个系统操作。"
 
     def set_rows(self, rows):
         self.monitor.agent.rows = [dict(r) for r in rows]
@@ -227,7 +193,6 @@ class TabSession:
 
     def tick(self):
         frame = self.read()
-        self._last_frame = frame
         if self.on_candidate and frame:
             allowed = self.monitor.agent.cfg.contacts
             if frame.chat_name and not frame.is_group and frame.chat_name not in allowed:

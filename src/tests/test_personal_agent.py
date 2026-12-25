@@ -470,7 +470,7 @@ def test_replaying_the_same_tail_does_not_duplicate_a_reply(agent):
     assert len(agent.memory.context(A, 5)[1]) == 1
 
 
-def test_explicit_system_questions_use_the_simulator_tool_executor(agent):
+def test_explicit_system_questions_use_authorized_tool_executor(agent):
     calls = []
 
     def execute(name, event):
