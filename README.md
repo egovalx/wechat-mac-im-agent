@@ -2,13 +2,42 @@
 
 知回面向个人微信私聊。它复用 [WeChat Mac RPA](https://github.com/wq19901103wq/wechat-mac-rpa/tree/22ae61a) 的窗口识别、会话切换与文本发送模块，按联系人过滤新消息，结合对话记忆和本地资料生成回复。新入口是 `run_agent.py`，可独立使用，无需配置 Digital Human 实例。
 
-**先试双窗口**　安装依赖后，双击 [启动模拟微信.command](启动模拟微信.command) 离线体验，或在 `.env` 配置模型密钥（默认通义千问 Qwen，也支持 `AGENT_PROVIDER=minimax/deepseek/glm/kimi/custom`）后双击 [启动云端模拟微信.command](启动云端模拟微信.command)。如需连接真实 Mac 微信，双击 **[启动真机镜像模拟.command](启动真机镜像模拟.command)**（自动跟随 `.env` 中的 `AGENT_PROVIDER`，也可用命令行 `.venv/bin/python run_agent.py mirror --windows --llm --provider qwen` 指定）：默认以**「安全镜像（仅模拟机，零风控）」**启动——只读抓取真实微信消息同步到 1:1 模拟微信中，所有 AI 回复仅落在模拟窗口；验证满意后，可**直接在镜像控制台顶部一键切换为「真机自动回复」**（无需改 `.env` 或重启，随时可一键切回安全镜像）。模拟微信（1:1 复刻 Mac 微信 4.x 浅色/深色外观）和抓取控制台是两个独立的 Mac 窗口，支持按 ⌘1 / ⌘2 唤出或恢复最小化窗口，按 ⌘3 只看聊天。在「知识库」页签点「测知识库」可复测 22 条示例知识库下的 **18 组共 30 轮**合成对话（覆盖多课程隔离、指代消解、否定前提、原文保真与反答非所问）。详细用法、各家模型配置和验证步骤见 [模拟器说明](docs/simulator.md) 与 [技术架构文档](docs/agent-architecture.md)。交付目录包含 [云端逐轮问答](deliverables/kb-review.md)、[新版 1:1 聊天演示](deliverables/sim.mp4) 与 [浅色](deliverables/sim-window.png) / [深色](deliverables/sim-dark-window.png) 实测截图。
+> **使用范围与风险声明**　本项目仅用于个人学习、技术研究、功能演示和受控测试，不承诺适用于生产环境或商业落地。个人微信自动化可能受到微信平台规则、客户端版本变化、系统权限、账号限制和隐私合规要求影响。请使用专用测试账号和已获授权的会话，不要录入或上传未经授权的敏感信息，并自行确认平台规则、法律法规和数据处理授权。安全镜像只表示 AI 回复不会发往真实微信，不代表平台风控、账号安全、隐私或合规风险为零。
+
+**先试双窗口**　安装依赖后，双击 [启动模拟微信.command](启动模拟微信.command) 离线体验，或在 `.env` 配置模型密钥（默认通义千问 Qwen，也支持 `AGENT_PROVIDER=minimax/deepseek/glm/kimi/custom`）后双击 [启动云端模拟微信.command](启动云端模拟微信.command)。如需连接真实 Mac 微信，双击 **[启动真机镜像模拟.command](启动真机镜像模拟.command)**（自动跟随 `.env` 中的 `AGENT_PROVIDER`，也可用命令行 `.venv/bin/python run_agent.py mirror --windows --llm --provider qwen` 指定）：默认以**「安全镜像（仅模拟机，降低误发风险）」**启动——只读抓取真实微信消息同步到 1:1 模拟微信中，所有 AI 回复仅落在模拟窗口；验证满意后，可**直接在镜像控制台顶部一键切换为「真机自动回复」**（无需改 `.env` 或重启，随时可一键切回安全镜像）。模拟微信（1:1 复刻 Mac 微信 4.x 浅色/深色外观）和抓取控制台是两个独立的 Mac 窗口，支持按 ⌘1 / ⌘2 唤出或恢复最小化窗口，按 ⌘3 只看聊天。在「知识库」页签点「测知识库」可复测 22 条示例知识库下的 **18 组共 30 轮**合成对话（覆盖多课程隔离、指代消解、否定前提、原文保真与反答非所问）。详细用法、各家模型配置和验证步骤见 [模拟器说明](docs/simulator.md) 与 [技术架构文档](docs/agent-architecture.md)。交付目录包含 [云端逐轮问答](deliverables/kb-review.md)、[新版 1:1 聊天演示](deliverables/sim.mp4) 与 [浅色](deliverables/sim-window.png) / [深色](deliverables/sim-dark-window.png) 实测截图。
 
 > 根目录各启动脚本说明：`启动模拟微信.command`（离线模拟）、`启动云端模拟微信.command`（云端模拟）、`启动真机镜像模拟.command`（连接真机微信，界面内可切换安全镜像 / 真机自动回复）；`切换微信版本.command` 为原上游仓库 `run_bot.py` 遗留的历史快照脚本，与知回（`run_agent.py`）无关。
+
+### 三种启动模式
+
+三个启动脚本对应不同的依赖和风险层级。它们共用 `Monitor → Agent → Knowledge → Memory` 核心链路，区别在于消息来源和回复是否接触真实微信。
+
+| 模式 | 启动方式 | 消息来源 | 回复位置 | 主要用途 |
+| --- | --- | --- | --- | --- |
+| 离线模拟 | `启动模拟微信.command` 或 `run_agent.py sim --windows` | 项目内置的合成会话 | 模拟微信窗口 | 不配置密钥时验证路由、记忆、知识库和安全规则 |
+| 云端模拟 | `启动云端模拟微信.command` 或 `run_agent.py sim --windows --llm --provider qwen` | 项目内置的合成会话 | 模拟微信窗口 | 验证真实 LLM 的规划、检索、追问和回复质量，会产生模型用量 |
+| 真机镜像 | `启动真机镜像模拟.command` 或 `run_agent.py mirror --windows --llm --provider qwen` | 只读抓取真实 Mac 微信 | 默认只落在模拟微信窗口 | 在不向真实微信发送的情况下验证 OCR、联系人识别、未读同步和整条链路 |
+
+真机镜像启动后默认处于“安全镜像”状态。控制台中的“真机自动回复”是该模式的可选子状态，开启后才会把回复发送到真实微信，并且仍受白名单、发送开关、权限和标题复核限制。三种模式按“离线逻辑验证 → 云端回复验证 → 真实界面只读验证”的顺序递进，便于在接触真实账号前逐步发现问题和控制误发风险。
 
 ## 1　安装与试用
 
 建议在 macOS 上使用 Python 3.11 和 Git。在解压后的目录或仓库根目录执行以下命令。已有虚拟环境时可跳过创建步骤。
+
+首次安装还需要 Apple 的命令行开发者工具。它提供 `git` 和原生双窗口启动器所需的 `swiftc`，不需要安装完整 Xcode。
+
+```sh
+xcode-select --install
+```
+
+如果项目尚未下载，可以先执行：
+
+```sh
+cd ~/Desktop
+git clone https://github.com/egovalx/wechat-mac-im-agent.git
+cd wechat-mac-im-agent
+git submodule update --init --recursive
+```
 
 ```sh
 python3.11 -m venv .venv
@@ -20,13 +49,44 @@ chmod 600 .env
 
 也可运行 `.venv/bin/python run_agent.py web`，打开 [本机调试台](http://127.0.0.1:8765)，按 Ctrl+C 停止。端口被占用时可传 `--port 8766`。离线模式使用规则回复，无需 Key。调试台只绑定本机，所有标签页共享演示会话，重启服务会清空。调试台没有操作微信的接口。
 
-MiniMax 读取 `MINIMAX_API_KEY` 或 `MINIMAX_KEY`。使用默认的通义千问时，在 `.env` 填写百炼的 `DASHSCOPE_API_KEY`，或单独填写回复模型的 `AGENT_API_KEY`。已经配置环境变量 `QWEN_API_KEY` 时，可在 `.env` 写入 `DASHSCOPE_API_KEY=${QWEN_API_KEY}`，避免复制密钥。命令行环境变量优先。以下命令会产生模型用量。
+MiniMax 读取 `MINIMAX_API_KEY` 或 `MINIMAX_KEY`。使用通义千问时，在 `.env` 填写百炼的 `DASHSCOPE_API_KEY`，或单独填写回复模型的 `AGENT_API_KEY`。已经配置环境变量 `QWEN_API_KEY` 时，可在 `.env` 写入 `DASHSCOPE_API_KEY=${QWEN_API_KEY}`，避免复制密钥。命令行环境变量优先。以下命令会产生模型用量。
+
+当前推荐的千问配置如下。`qwen-plus` 负责检索规划和回复生成，每条消息最多执行一次 `plan` 和一次 `generate`。`qwen3.7-flash` 负责真实微信整窗截图识别。模拟器不调用视觉模型，真实镜像和 `watch` 才会使用 OCR 配置。
+
+```env
+AGENT_PROVIDER=qwen
+AGENT_MODEL=qwen-plus
+AGENT_MAX_TOKENS=512
+AGENT_TIMEOUT=25
+
+AGENT_OCR_MODEL=qwen3.7-flash
+AGENT_OCR_MAX_TOKENS=4096
+```
+
+模型名称和各项上限也可以使用供应商专属变量配置，完整变量见 [.env.example](.env.example)。当前回复温度由代码固定为 `0.1`，视觉识别温度固定为 `0` 并关闭思考。视觉请求超时取 `AGENT_TIMEOUT` 和 12 秒中的较小值。修改 `.env` 后必须重启当前进程。
 
 ```sh
-.venv/bin/python run_agent.py sim --windows --llm --provider minimax
+.venv/bin/python run_agent.py sim --windows --llm --provider qwen
 .venv/bin/python run_agent.py demo --llm
 .venv/bin/python run_agent.py web --llm
 ```
+
+### 快速验证模型行为
+
+在模拟器中选择白名单联系人“林晓”，依次发送以下问题。离线模式可以验证规则和记忆，云端模式可以额外观察 `plan`、知识检索和回复生成。
+
+| 输入 | 预期行为 |
+| --- | --- |
+| `以后叫我小满`，然后问 `你记得我叫什么吗？` | 保存并读取该联系人的长期称呼 |
+| `周末有陶艺课吗？` | 识别为 `answer`，引用周末课程资料 |
+| `那多少钱呢？` | 结合上一轮课程上下文，回答每人 168 元 |
+| 直接问 `那多少钱？` | 识别为 `clarify`，先询问具体对象 |
+| `工作日有陶艺课吗？` | 遵守知识库的否定前提，不把周末课程回答成工作日课程 |
+| `店里有停车位吗？` | 识别为 `missing`，提示资料不足或需要人工确认 |
+| `我想退款` | 识别为 `review`，转人工，不承诺已完成退款 |
+| `刷单返利，兼职日结` | 在模型调用前拦截，不写入记忆 |
+
+模拟器控制台的“测知识库”会自动执行 18 组、30 轮合成对话。真实镜像还应单独检查当前聊天名、侧栏未读数、消息方向和窗口异常提示。`qwen3.7-flash` 的识别失败时不得继续发送。
 
 交付目录中的 [操作视频](deliverables/agent-demo.mp4) 记录了真实模型处理合成会话的过程，演示中没有接入个人微信。完整测试步骤见 [验收记录](docs/agent-acceptance.md)。
 
@@ -47,7 +107,7 @@ MiniMax 读取 `MINIMAX_API_KEY` 或 `MINIMAX_KEY`。使用默认的通义千问
 ```sh
 .venv/bin/python run_agent.py doctor
 .venv/bin/python run_agent.py watch --once
-.venv/bin/python run_agent.py watch --ui --provider minimax
+.venv/bin/python run_agent.py watch --ui --provider qwen
 ```
 
 **白名单零重启热管理**　真机运行 `mirror` 或 `watch` 时无需改 `.env` 或重启进程：启动时加 `--ui`（或在另一终端运行 `.venv/bin/python run_agent.py contacts`）会打开本机白名单热管理页 `http://127.0.0.1:8769`，有白名单外陌生人发来私聊会自动出现在「待放行」列表，点「+ 立即加入白名单」即刻生效；白名单与会话匹配会自动归一化视觉 OCR 的连字符（`-`/`--`/`—`）、中点、Emoji 与中文空格抖动，避免重复联系人或刷丢聊天记录。也可直接用命令实时放行/移出：
@@ -60,7 +120,7 @@ MiniMax 读取 `MINIMAX_API_KEY` 或 `MINIMAX_KEY`。使用默认的通义千问
 
 默认监听当前会话，每次轮询完成后等待 3 秒。首帧仅用于识别已有消息。请在出现「微信窗口读取成功」后，从测试账号发一条新消息。可选的 `watch --switch` 会点击侧栏中白名单联系人的新增未读并改变已读状态。请将测试会话置顶并保持可见，新出现的侧栏行先记录未读数，之后增加时才切换。
 
-命令行**实际发送**需要同时在 `.env` 设置 `AGENT_ALLOW_SEND=1` 并执行 `.venv/bin/python run_agent.py watch --send --ui --provider minimax`（需要多会话时再加 `--switch`）。开始前清空测试输入框，确认按回车发送。运行期间程序会操作鼠标、键盘及剪贴板，请勿同时手动操作窗口。按 Ctrl+C 停止后可恢复开关为 0。
+命令行**实际发送**需要同时在 `.env` 设置 `AGENT_ALLOW_SEND=1` 并执行 `.venv/bin/python run_agent.py watch --send --ui --provider qwen`（需要多会话时再加 `--switch`）。开始前清空测试输入框，确认按回车发送。运行期间程序会操作鼠标、键盘及剪贴板，请勿同时手动操作窗口。按 Ctrl+C 停止后可恢复开关为 0。
 
 | 终端状态 | 含义 |
 | --- | --- |
@@ -82,15 +142,16 @@ MiniMax 读取 `MINIMAX_API_KEY` 或 `MINIMAX_KEY`。使用默认的通义千问
 | DASHSCOPE_API_KEY / DASHSCOPE_BASE_URL | 微信截图识别凭据与地址 |
 | AGENT_OCR_MODEL / AGENT_OCR_MAX_TOKENS | 视觉识别模型及输出长度上限 |
 | AGENT_PROVIDER | 可选 auto、qwen、deepseek、minimax、glm、kimi、custom，详见 [供应商配置](docs/simulator.md) |
-| AGENT_API_KEY / AGENT_BASE_URL / AGENT_MODEL | OpenAI 兼容的聊天补全及 JSON 输出。默认百炼地址下可以复用视觉模型密钥 |
-| AGENT_MAX_TOKENS / AGENT_TIMEOUT | 回复长度上限和单次请求超时秒数 |
+| AGENT_API_KEY / AGENT_BASE_URL / AGENT_MODEL | OpenAI 兼容的聊天补全、JSON 输出和模型名称 |
+| AGENT_MAX_TOKENS / AGENT_TIMEOUT | 回复长度上限和单次请求超时秒数。当前推荐回复模型为 `qwen-plus`、512 tokens、25 秒 |
+| AGENT_OCR_MODEL / AGENT_OCR_MAX_TOKENS | 真实微信整窗视觉识别。当前推荐 `qwen3.7-flash`、4096 tokens。温度 0、关闭思考和不重试由代码固定，超时取 `AGENT_TIMEOUT` 与 12 秒中的较小值 |
 | AGENT_CONTACTS / AGENT_SPAM_WORDS | 私聊白名单及垃圾词，垃圾词检查会规整大小写、全半角和空白 |
 | AGENT_HISTORY_TURNS / AGENT_PERSONA | 参考的近期对话轮数和回复口吻 |
 | AGENT_KNOWLEDGE | 正式业务资料的 JSON 路径。未配置时不引用示例业务 |
 | AGENT_POLL_SECONDS / AGENT_LAYOUT | 轮询间隔及窗口布局文件 |
 | AGENT_ALLOW_SEND | 真实发送总开关，默认关闭 |
 
-**知识库**　复制 [示例资料](config/agent_demo.json) 到 `private/knowledge.json`，或直接通过模拟微信控制台右上角**「导入资料」界面**上传 Word（`.docx`）/ `.txt` / `.md` 或粘贴任意文案，由云端大模型自动整理为标准知识条目并支持热更新测试与导出 `knowledge.json`；也可用命令行批量转换：`.venv/bin/python run_agent.py import 业务资料.docx --out private/knowledge.json --llm --provider minimax`，最后在 `.env` 设置 `AGENT_KNOWLEDGE=private/knowledge.json`。每项包含标题、关键词和内容。云端先做意图识别、指代消解和独立问题改写，再从本地选择至多三条资料作答。离线用关键词和会话主题做规则匹配。时间类问题通过本机时钟获取日期和时间。模型没有任意命令执行权限。
+**知识库**　复制 [示例资料](config/agent_demo.json) 到 `private/knowledge.json`，或直接通过模拟微信控制台右上角**「导入资料」界面**上传 Word（`.docx`）/ `.txt` / `.md` 或粘贴任意文案，由云端大模型自动整理为标准知识条目并支持热更新测试与导出 `knowledge.json`；也可用命令行批量转换：`.venv/bin/python run_agent.py import 业务资料.docx --out private/knowledge.json --llm --provider qwen`，最后在 `.env` 设置 `AGENT_KNOWLEDGE=private/knowledge.json`。每项包含标题、关键词和内容。云端先做意图识别、指代消解和独立问题改写，再从本地选择至多三条资料作答。离线用关键词和会话主题做规则匹配。时间类问题通过本机时钟获取日期和时间。模型没有任意命令执行权限。
 
 **记忆**　助手只保留通过过滤的最近 200 轮记录，每次按配置取最近若干轮。仅演示回答和已确认的实际回复会作为已答内容。明确表达的称呼、偏好、备注会单独保存，例如「叫我小满」「我喜欢青瓷」「记住周五联系」。草稿和实际发送分别存放在 `data/agent/preview.db` 和 `data/agent/live.db`，均为本机明文 SQLite。截图在临时目录轮换，正常退出时清理。异常退出后请检查残留文件。停止监听后可按备注名清除该联系人的助手记忆。
 
@@ -109,15 +170,17 @@ MiniMax 读取 `MINIMAX_API_KEY` 或 `MINIMAX_KEY`。使用默认的通义千问
 
 ```sh
 # stdio 模式（推荐，直接配置到各 AI 客户端）
-.venv/bin/python run_agent.py mcp --llm --provider minimax
+.venv/bin/python run_agent.py mcp --llm --provider qwen
 # 或本机 Streamable HTTP 模式（可选 Bearer 鉴权）
-AGENT_MCP_TOKEN="your-secret" .venv/bin/python run_agent.py mcp --transport http --port 8771 --llm --provider minimax
+AGENT_MCP_TOKEN="your-secret" .venv/bin/python run_agent.py mcp --transport http --port 8771 --llm --provider qwen
 ```
 
 完整 10 个 Tool / 4 个 Resource 的输入输出协议与客户端接入配置见 [MCP 服务接入指南](docs/mcp.md)。
 
+MCP 服务需要配置到 Claude Desktop、Cursor 或其他 MCP 客户端后，才能在问答界面中使用。连接成功后可以直接询问“查询手捏陶体验课多少钱”“查看林晓最近的对话记忆”或“检查当前微信版本和权限”。先测试 `generate_reply`、`search_knowledge`、`get_contact_memory` 和 `get_runtime_status`，`send_wechat_reply` 默认是 `dry_run`，不要在首次验证时开启真实发送。
+
 - `src/agent/desktop.py` 连接上游窗口感知（含 `AdaptiveLayoutParser` 任意尺寸适配）、macOS 操作和标题校验。
-- `src/agent/mirror.py` 提供真机镜像桥接（默认只读零风控，支持控制台界面内实时切换「真机自动回复」与未读自动切换）。
+- `src/agent/mirror.py` 提供真机镜像桥接（默认只读并降低误发风险，支持控制台界面内实时切换「真机自动回复」与未读自动切换）。
 - `src/agent/mcp_server.py` 提供标准 MCP JSON-RPC 2.0 服务（stdio 与 loopback Streamable HTTP），对外暴露回复生成、只读抓聊、受控发送、白名单/知识库/记忆管理。
 - `src/agent/whitelist.py` 与 `src/agent/whitelist_ui.py` 提供原子持久化热白名单、OCR 抖动归一化与本机管理页。
 - `src/agent/ingest.py` 提供 `.docx` / `.txt` / `.md` / 粘贴文本的云端大模型知识库结构化导入与合并。
@@ -126,5 +189,17 @@ AGENT_MCP_TOKEN="your-secret" .venv/bin/python run_agent.py mcp --transport http
 - `src/agent/memory.py` 保存按会话隔离的近况、长期偏好与会话归并迁移（`rename`）。
 - `src/agent/simulator.py`、`src/agent/sim/`、`src/agent/server.py` 与 `src/agent/web/` 提供 1:1 双窗口模拟微信与本地调试台。
 - [技术架构文档](docs/agent-architecture.md) 与 [验收与扩展说明](docs/agent-acceptance.md) 包含完整架构图、版本适配、语音和文件处理设计。
+
+## 5　常见问题
+
+| 现象 | 处理方式 |
+| --- | --- |
+| `git version did not run successfully` 或要求 `xcode-select` | 执行 `xcode-select --install`，完成安装后重新运行依赖安装 |
+| 启动窗口提示微信尺寸异常，例如 `280×380` | 退出登录小窗或二维码窗口，只保留已登录的微信主窗口并最大化，再执行 `run_agent.py doctor`。这通常表示抓到了辅助窗口，不是模型错误 |
+| 云端模式提示缺少密钥 | 检查 `.env` 中的供应商密钥、`AGENT_PROVIDER` 和启动命令中的 `--provider`，修改后重启进程 |
+| 端口被占用 | 为 `web`、`sim` 或 HTTP MCP 传入其他端口，例如 `--port 8768`，并关闭旧进程 |
+| 真实镜像能读消息但没有回复 | 检查联系人是否在白名单、模型是否启用 `--llm`、截图权限是否授予实际启动程序，以及控制台是否仍处于暂停状态 |
+
+真实微信模式出现 OCR、窗口布局或发送状态异常时，先停留在安全镜像或草稿模式，保存 `doctor` 输出和控制台日志，再按 [验收与扩展说明](docs/agent-acceptance.md) 的真机步骤复现。不要在窗口异常时开启真机自动回复。
 
 完整仓库保留 `README.upstream.md`、`run_bot.py` 以及原始子模块。旧入口使用另一套发送设置，可能直接向联系人发送消息。精简包仅包含新入口所需模块、测试、说明和演示文件。上游采用 [MIT 许可](LICENSE)。
