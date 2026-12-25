@@ -298,6 +298,10 @@ class MirrorBridge:
 
         reader = BotPerceptionPipeline(profile(self.cfg.layout))
         reader._api_client = VisionClient(self.cfg)
+        # Mac WeChat 4.x allows compact chat widths (~640-780pt), while login QR is ~280x380.
+        if hasattr(reader, "capture"):
+            reader.capture.min_effective_width = 620
+            reader.capture.min_effective_height = 500
         return reader
 
     @staticmethod
@@ -365,9 +369,15 @@ class MirrorBridge:
                             self.version += 1
                         failures += 1
                     except Exception as exc:
+                        name = type(exc).__name__
+                        detail = (
+                            str(exc)
+                            if name in ("WeChatNotReadyError", "WindowNotFoundError", "CaptureValidationError")
+                            else f"真机读取暂停（{name}），请检查屏幕录制权限与微信窗口"
+                        )
                         with self._lock:
-                            self.last_error = f"真机读取暂停（{type(exc).__name__}），请检查屏幕录制权限与微信窗口"
-                            self.status_text = self.last_error
+                            self.last_error = detail
+                            self.status_text = detail
                             self.version += 1
                         failures += 1
                     finally:

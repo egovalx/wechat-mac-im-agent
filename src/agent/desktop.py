@@ -188,6 +188,9 @@ def watch(cfg, *, send, switch, once, ui=False, ui_port=8769):
         try:
             reader = BotPerceptionPipeline(profile(cfg.layout))
             reader._api_client = VisionClient(cfg)
+            if hasattr(reader, "capture"):
+                reader.capture.min_effective_width = 620
+                reader.capture.min_effective_height = 500
             controls = DesktopControls()
 
             def refresh():
