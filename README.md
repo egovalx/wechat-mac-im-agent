@@ -2,7 +2,7 @@
 
 知回面向个人微信私聊。它复用 [WeChat Mac RPA](https://github.com/wq19901103wq/wechat-mac-rpa/tree/22ae61a) 的窗口识别、会话切换与文本发送模块，按联系人过滤新消息，结合对话记忆和本地资料生成回复。新入口是 `run_agent.py`，可独立使用，无需配置 Digital Human 实例。
 
-**先试用**　启动本地调试台，选择「林晓」，依次发送「以后叫我小满」「周末有陶艺课吗？」「那多少钱呢？」。切换到「陈屿」再问姓名，检查记忆是否隔离。右栏展示每一轮的处理结果。示例业务为虚构的青禾陶艺工作室。
+**先试双窗口**　安装依赖后，双击 [启动模拟微信.command](启动模拟微信.command) 离线体验，或配置 MiniMax 密钥后双击 [启动云端模拟微信.command](启动云端模拟微信.command)。模拟微信和抓取控制台是两个独立的 Mac 窗口。按 ⌘3 只看聊天，按 ⌘2 调出控制台。在「知识库」页签点「测知识库」可复测 10 组共 15 轮合成对话。模拟器不接触真实微信。详细用法、各家模型配置和验证步骤见 [模拟器说明](docs/simulator.md)。交付包包含 [云端逐轮问答](deliverables/kb-review.md) 和 [独立聊天演示](deliverables/sim.mp4)。
 
 ## 1　安装与试用
 
@@ -13,15 +13,15 @@ python3.11 -m venv .venv
 .venv/bin/python -m pip install -r requirements-agent.txt
 cp -n .env.example .env
 chmod 600 .env
-.venv/bin/python run_agent.py demo
-.venv/bin/python run_agent.py web
+.venv/bin/python run_agent.py sim --windows
 ```
 
-打开 [本机调试台](http://127.0.0.1:8765)，按 Ctrl+C 停止。端口被占用时可传 `--port 8767`。离线模式使用规则回复，无需 Key。调试台只绑定本机，所有标签页共享演示会话，重启服务会清空。调试台没有操作微信的接口。
+也可运行 `.venv/bin/python run_agent.py web`，打开 [本机调试台](http://127.0.0.1:8765)，按 Ctrl+C 停止。端口被占用时可传 `--port 8766`。离线模式使用规则回复，无需 Key。调试台只绑定本机，所有标签页共享演示会话，重启服务会清空。调试台没有操作微信的接口。
 
-需要真实模型时，在 `.env` 填写百炼的 `DASHSCOPE_API_KEY`，或单独填写回复模型的 `AGENT_API_KEY`。已经配置环境变量 `QWEN_API_KEY` 时，可在 `.env` 写入 `DASHSCOPE_API_KEY=${QWEN_API_KEY}`，避免复制密钥。命令行环境变量优先。以下命令会产生模型用量。
+MiniMax 读取 `MINIMAX_API_KEY` 或 `MINIMAX_KEY`。使用默认的通义千问时，在 `.env` 填写百炼的 `DASHSCOPE_API_KEY`，或单独填写回复模型的 `AGENT_API_KEY`。已经配置环境变量 `QWEN_API_KEY` 时，可在 `.env` 写入 `DASHSCOPE_API_KEY=${QWEN_API_KEY}`，避免复制密钥。命令行环境变量优先。以下命令会产生模型用量。
 
 ```sh
+.venv/bin/python run_agent.py sim --windows --llm --provider minimax
 .venv/bin/python run_agent.py demo --llm
 .venv/bin/python run_agent.py web --llm
 ```
@@ -66,6 +66,7 @@ chmod 600 .env
 | --- | --- |
 | DASHSCOPE_API_KEY / DASHSCOPE_BASE_URL | 微信截图识别凭据与地址 |
 | AGENT_OCR_MODEL / AGENT_OCR_MAX_TOKENS | 视觉识别模型及输出长度上限 |
+| AGENT_PROVIDER | 可选 auto、qwen、deepseek、minimax、glm、kimi、custom，详见 [供应商配置](docs/simulator.md) |
 | AGENT_API_KEY / AGENT_BASE_URL / AGENT_MODEL | OpenAI 兼容的聊天补全及 JSON 输出。默认百炼地址下可以复用视觉模型密钥 |
 | AGENT_MAX_TOKENS / AGENT_TIMEOUT | 回复长度上限和单次请求超时秒数 |
 | AGENT_CONTACTS / AGENT_SPAM_WORDS | 私聊白名单及垃圾词，垃圾词检查会规整大小写、全半角和空白 |
@@ -74,7 +75,7 @@ chmod 600 .env
 | AGENT_POLL_SECONDS / AGENT_LAYOUT | 轮询间隔及窗口布局文件 |
 | AGENT_ALLOW_SEND | 真实发送总开关，默认关闭 |
 
-**知识库**　复制 [示例资料](config/agent_demo.json) 到 `private/knowledge.json`，替换为允许提供给联系人的内容，再设置 `AGENT_KNOWLEDGE=private/knowledge.json`。每项包含标题、关键词和内容。程序按关键词得分选取最多两条，简短追问可沿用上文主题。时间类问题通过本机时钟获取日期和时间。模型没有任意命令执行权限。
+**知识库**　复制 [示例资料](config/agent_demo.json) 到 `private/knowledge.json`，替换为允许提供给联系人的内容，再设置 `AGENT_KNOWLEDGE=private/knowledge.json`。每项包含标题、关键词和内容。云端先做意图识别、指代消解和独立问题改写，再从本地选择至多三条资料作答。离线用关键词和会话主题做规则匹配。时间类问题通过本机时钟获取日期和时间。模型没有任意命令执行权限。
 
 **记忆**　助手只保留通过过滤的最近 200 轮记录，每次按配置取最近若干轮。仅演示回答和已确认的实际回复会作为已答内容。明确表达的称呼、偏好、备注会单独保存，例如「叫我小满」「我喜欢青瓷」「记住周五联系」。草稿和实际发送分别存放在 `data/agent/preview.db` 和 `data/agent/live.db`，均为本机明文 SQLite。截图在临时目录轮换，正常退出时清理。异常退出后请检查残留文件。停止监听后可按备注名清除该联系人的助手记忆。
 
