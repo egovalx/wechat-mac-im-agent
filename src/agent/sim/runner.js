@@ -1,0 +1,299 @@
+"use strict";
+// Nothing in this protocol can operate outside #wechat. The virtual clipboard resides in Python.
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+let running=false,manual,report=[],polling=false,connected=false,transport,sequence=0,state;
+const sender=$('#from'),eventsBox=$('#events');
+const pending=new Map();
+seeds.forEach(([name],id)=>{
+ const opt=add(sender,'option','',name+'  ·  '+(id<2?'白名单内':name.endsWith(')')?'群聊':'白名单外'));
+ opt.value=String(id);
+});
+const statusNames={switch:'切换',draft:'草稿',stale:'已取消',blocked:'拦截',pending:'待确认',confirmed:'已确认',failed:'停止发送',review:'转人工',idle:'等待'};
+function log(label,text,cl=''){
+ const row=document.createElement('div');row.className='log '+cl;
+ add(row,'time','',new Date().toTimeString().slice(0,8));add(row,'b','',label);add(row,'span','',text);
+ eventsBox.prepend(row);if(eventsBox.children.length>50)eventsBox.lastChild.remove();
+}
+let mode,knowledgeSelected=false;
+function connection(offline=false){
+ const socket=new WebSocket('ws://'+location.host+'/session'+(offline?'?offline=1':''));
+ const link={socket,wait:null};
+ link.ready=new Promise((resolve,reject)=>{
+   socket.onopen=resolve;socket.onerror=()=>reject(Error('本地连接失败'));
+ });
+ socket.onclose=()=>{
+   link.wait?.reject(Error('模拟服务已断开'));
+   if(link===manual){$('#link').classList.remove('ready');$('#link').lastChild.textContent='已断开 · 请刷新页面';lock();}
+ };
+ socket.onmessage=async event=>{
+   const command=JSON.parse(event.data);
+   if(command.op==='error'){
+     const pending=link.wait;link.wait=null;
+     pending.reject(Error(command.error));return;
+   }
+   if(command.op==='result'){
+     const pending=link.wait;link.wait=null;
+     pending.resolve(command.result);return;
+   }
+   try{
+     const data=await invoke(command);
+     socket.send(JSON.stringify({ack:command.op,data}));
+   }catch(err){link.wait?.reject(err);socket.close();}
+ };
+ link.step=async(reset=false)=>{
+   await link.ready;
+   if(link.wait || socket.readyState!==WebSocket.OPEN)throw Error('服务不可用或正在执行');
+   return new Promise((resolve,reject)=>{
+      link.wait={resolve,reject};
+      socket.send(JSON.stringify({action:reset?'reset':'step'}));
+   });
+ };
+ return link;
+}
+function lock(){
+ const offline=!connected||!manual||manual.socket.readyState!==WebSocket.OPEN;
+ $('#once').disabled=$('#reset').disabled=$('#run').disabled=running||polling||offline;
+ $('#inject').disabled=running||offline||!$('#incoming').value.trim();
+ $('#auto').disabled=running||offline;
+ $('#theme').disabled=running||offline;$('#open').disabled=connected;
+ $('#run').lastChild.textContent=running?'测试中…':knowledgeSelected?'测知识库':'一键测试';
+ $('#kbTab').disabled=$('#suiteTab').disabled=running;
+}
+async function tick(force=false,reset=false){
+ if(!connected||running||polling||!manual||manual.socket.readyState!==WebSocket.OPEN)return;
+ polling=true;lock();
+ try{
+   const r=await manual.step(reset);
+   if(r.query){
+     if(mode.cloud)log('模型',r.calls?mode.model+' · '+r.calls+' 次请求 · '+r.tokens+' tokens':'本地规则处理');
+     log('改写',r.query);
+     log('资料',r.sources.join('、')||({missing:'资料不足，待确认',clarify:'指代不明，先追问',chat:'非知识库对话'}[r.mode]||'未引用'));
+   }
+   if(force&&r.status==='idle')log('抓取',r.chat+' · 画面中有 '+r.bubbles+' 条消息');
+   if(r.status!=='idle'||force)log(statusNames[r.status]||r.status,r.chat+' · '+r.intent+(r.reply?' · '+r.reply:''),
+      ['blocked','stale','failed'].includes(r.status)?'amber':'');
+ }catch(err){log('异常',err.message,'red');$('#auto').checked=false;}
+ finally{polling=false;lock();}
+}
+function tab(suite,knowledge=false){
+ if(knowledge!==knowledgeSelected){
+   knowledgeSelected=knowledge;report=[];showCases();
+ }
+ $('#suite').hidden=!suite;$('#manual').hidden=suite;
+ $('#suiteTab').classList.toggle('selected',suite&&!knowledge);
+ $('#kbTab').classList.toggle('selected',knowledge);
+ $('#manualTab').classList.toggle('selected',!suite);
+ lock();
+}
+$('#suiteTab').onclick=()=>tab(true);
+$('#kbTab').onclick=()=>tab(true,true);
+$('#manualTab').onclick=()=>{if(!running)tab(false);};
+$('#once').onclick=()=>tick(true);
+$('#clear').onclick=()=>eventsBox.replaceChildren();
+$('#incoming').oninput=lock;
+$('#auto').onchange=()=>log('轮询',$('#auto').checked?'已开启自动执行':'已暂停，点击单步执行可检查每一轮');
+$('#compose').onsubmit=async e=>{
+ e.preventDefault();if(running)return;
+ const text=$('#incoming').value.trim(),id=Number(sender.value);
+ if(!text)return;
+ const kind=text.startsWith('[文件]')?'file':text.startsWith('[语音]')?'voice':'text';
+ await push(id,text,false,kind);log('来信',seeds[id][0]+' · '+text.slice(0,35));
+ if($('#auto').checked)tick(true);
+};
+for(const [label,value] of [['问价格','那多少钱呢？'],['算总价','那我们俩呢？'],['取作品','做好的杯子多久能拿？'],['追问','它可以寄给我吗？']]){
+ const btn=add($('#examples'),'button','',label);btn.type='button';
+ btn.onclick=()=>{$('#incoming').value=value;lock();};
+}
+$('#reset').onclick=async()=>{
+ await invoke({op:'reset'});$('#incoming').value='那多少钱呢？';
+ eventsBox.replaceChildren();report=[];showCases();tab(false);await tick(false,true);log('就绪','已重置会话、角标和记忆');
+};
+function verify(value,detail){if(!value)throw Error(detail);}
+const own=id=>state.items[id].own;
+const latest=id=>own(id).at(-1)||'';
+const scenarios=[
+ ['启动时跳过历史',async step=>{
+   const baseline=own(0).length;await step('idle');verify(own(0).length===baseline,'回复了历史消息');
+ }],
+ ['询价与发送确认',async step=>{
+   await push(0,'那多少钱呢？');await step('pending');await step('confirmed');
+   verify(latest(0).includes('168'),'未命中课程费用');
+ }],
+ ['重复画面不重发',async step=>{
+   const n=own(0).length;await push(0,'你好');await step('pending');await step('confirmed');
+   await step('idle');await step('idle');verify(own(0).length===n+1,'出现重复回复');
+ }],
+ ['连续来信合并回复',async step=>{
+   const n=own(0).length;await push(0,'请问一下');await push(0,'坐地铁怎么去？');
+   await step('pending');await step('confirmed');verify(own(0).length===n+1&&latest(0).includes('青禾站'),'连续来信未合并');
+ }],
+ ['未读切换与记忆隔离',async step=>{
+   await push(0,'以后叫我小满');await step('pending');await step('confirmed');
+   await push(1,'你记得我叫什么吗？');await step('switch');
+   verify(state.active===1&&!state.items[1].unread,'未正确切换或消除角标');
+   await step('pending');await step('confirmed');verify(!latest(1).includes('小满'),'记忆跨联系人泄漏');
+   await openChat(0);await push(0,'你记得我叫什么吗？');await step('pending');await step('confirmed');
+   verify(latest(0).includes('小满'),'返回原会话时记忆丢失');
+ }],
+ ['白名单外不切换、不回复',async step=>{
+   await push(2,'你好');await step('idle');
+   verify(state.active===0&&state.items[2].unread===1,'错误打开陌生会话');
+   await openChat(2);await step('idle');await push(2,'在吗');await step('idle');verify(!own(2).length,'回复了陌生人');
+ }],
+ ['群聊不参与自动回复',async step=>{
+   await openChat(3);await step('idle');await push(3,'周末有活动吗？');await step('idle');verify(!own(3).length,'误发群聊');
+ }],
+ ['垃圾消息与附件拦截',async step=>{
+   const n=own(0).length;await push(0,'刷 单 返 利');await step('blocked');
+   await push(0,'[文件] 课表.pdf',false,'file');await step('blocked');
+   await push(0,'[语音] 12 秒',false,'voice');await step('blocked');verify(n===own(0).length,'拦截失败');
+ }],
+ ['保留手写草稿',async step=>{
+   const n=own(0).length;await setDraft('这是我的手写草稿');await push(0,'周末上课吗？');
+   await step('failed');verify(own(0).length===n&&state.draft==='这是我的手写草稿','草稿被修改');
+ }],
+ ['发送前切换窗口',async step=>{
+   const n=own(0).length;await push(0,'在吗？');await invoke({op:'fault',value:'switch'});await step('stale');
+   verify(state.active===1&&own(0).length===n&&!latest(1).includes('课程'),'发送到了其他会话');
+ }],
+ ['生成期间出现新消息',async step=>{
+   const n=own(0).length;await push(0,'怎么预约？');await invoke({op:'fault',value:'append'});await step('stale');
+   verify(own(0).length===n,'使用了已过时的回复');
+ }],
+ ['回车未出现气泡时不重试',async step=>{
+   const n=own(0).length;await invoke({op:'fault',value:'missing'});await push(0,'你好');await step('pending');await step('pending');
+   await step('pending');verify(own(0).length===n,'未确认时错误重发');
+ }]
+];
+$('#count').textContent=scenarios.length;
+$('#kbCount').textContent=knowledgeCases.length;
+function showCases(){
+ $('#cases').replaceChildren();
+ (knowledgeSelected?knowledgeCases:scenarios).forEach(([name],i)=>{
+   const row=add($('#cases'),'div','case');add(row,'small','',String(i+1).padStart(2,'0'));
+   add(row,'span','',name);add(row,'b','','待运行');
+ });
+ $('#progress').textContent='等待测试';
+ $('progress').value=0;$('#report').disabled=true;
+ $('#suite-info').textContent=knowledgeSelected
+   ?'点击「测知识库」运行 '+dialogs.reduce((n,d)=>n+d[1].length,0)+' 轮。核对来源、关键事实和无关信息，点选结果可查看问答。'
+   :'固定离线执行收发测试，结束后恢复手动会话。';
+}
+async function runSuite(){
+ if(running||polling)return;
+ running=true;lock();showCases();tab(true,knowledgeSelected);report=[];
+ const list=knowledgeSelected?knowledgeCases:scenarios;
+ const bridge=connection(!knowledgeSelected);
+ $('#manualTab').disabled=true;
+ try{
+   await bridge.ready;await invoke({op:'save'});
+   for(const [i,[name,test]] of list.entries()){
+     const row=$('#cases').children[i];row.className='case running';row.lastChild.textContent='执行中';
+     row.scrollIntoView({block:'nearest'});$('#progress').textContent='正在执行 '+(i+1)+' / '+list.length;
+     $('#suite-info').textContent=name;await invoke({op:'reset'});state=await invoke({op:'audit'});
+     const item={name,pass:false,steps:[]};const start=performance.now();
+     try{
+       await bridge.step(true);await pause(220);
+       await test(async (expected,question)=>{
+         await pause(150);const r=await bridge.step();state=await invoke({op:'audit'});
+         item.steps.push({chat:r.chat,status:r.status,intent:r.intent,...(question?
+           {question,query:r.query,mode:r.mode,sources:r.sources,reply:r.reply,calls:r.calls,tokens:r.tokens}: {})});
+         verify(r.status===expected,'预期 '+expected+'，实际 '+r.status+' · '+r.intent);
+         return r;
+       });
+       item.pass=true;
+     }catch(err){item.error=err.message;row.title=item.error;}
+     item.ms=Math.round(performance.now()-start);report.push(item);
+     row.className='case '+(item.pass?'pass':'fail');row.lastChild.textContent=item.pass?'通过':'失败';
+     if(knowledgeSelected){
+       row.classList.add('detail');row.tabIndex=0;row.setAttribute('role','button');
+       const detail=add(row,'div','transcript');detail.hidden=true;
+       for(const turn of item.steps.filter(t=>t.question)){
+          add(detail,'strong','',turn.question);
+          add(detail,'p','',turn.reply);
+          add(detail,'small','','改写 · '+turn.query);
+          add(detail,'small','','来源 · '+(turn.sources.join('、')||'未引用'));
+          if(mode.cloud)add(detail,'small','',turn.calls?turn.calls+' 次模型请求 · '+turn.tokens+' tokens':'本地规则处理');
+       }
+       if(item.error)add(detail,'p','',item.error);
+       row.onclick=()=>{detail.hidden=!detail.hidden;};
+       row.onkeydown=e=>{if(e.key==='Enter')row.click();};
+     }
+     $('progress').value=report.length/list.length;
+     if(item.error?.includes('生成失败'))break;
+     await pause(280);
+   }
+ }catch(err){log('异常',err.message,'red');}
+ finally{
+   bridge.socket.close();if(connected)await invoke({op:'restore'}).catch(()=>{});
+   $('#manualTab').disabled=false;$('#report').disabled=!report.length;
+   const passed=report.filter(r=>r.pass).length,failed=report.find(r=>!r.pass);
+   $('#progress').textContent=passed+' / '+list.length+' 通过';
+   $('#suite-info').textContent=failed?failed.name+' · '+failed.error:report.length===list.length?knowledgeSelected?'测试完成，点选上方任一项查看问答与来源。':'测试完成，已恢复手动会话。':'测试中断，请检查本地服务。';
+   log('测试',$('#progress').textContent);running=false;lock();
+ }
+}
+$('#run').onclick=runSuite;
+$('#report').onclick=()=>{
+ const payload={time:new Date().toISOString(),surface:'local-browser',reader:'rendered DOM',model:knowledgeSelected?mode.model:'offline',suite:knowledgeSelected?'knowledge':'transport',view:$('#viewport').textContent,cases:report};
+ const link=document.createElement('a');link.download='wechat-simulator.json';
+ link.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
+ link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+function invoke(cmd){
+ if(!connected||transport.readyState!==WebSocket.OPEN)return Promise.reject(Error('模拟微信未连接'));
+ return new Promise((resolve,reject)=>{
+   const id=++sequence;
+   const timer=setTimeout(()=>{pending.delete(id);reject(Error('模拟窗口超时'));},8000);
+   pending.set(id,{resolve,reject,timer});
+   transport.send(JSON.stringify({id,cmd}));
+ });
+}
+function push(id,text,self=false,kind='text'){return invoke({op:'inject',id,text,kind});}
+function openChat(id){return invoke({op:'open',id});}
+function setDraft(text){return invoke({op:'draft',text});}
+function disconnected(){
+ connected=false;
+ for(const job of pending.values()){clearTimeout(job.timer);job.reject(Error('模拟窗口已断开'));}
+ pending.clear();
+ $('#link').classList.remove('ready');$('#link').lastChild.textContent='等待模拟微信窗口';$('#viewport').textContent='';
+ manual?.socket.close();manual=null;lock();
+}
+function pair(){
+ transport=connectPair('control');
+ transport.onmessage=async event=>{
+   const m=JSON.parse(event.data);
+   if(m.pair===false){disconnected();return;}
+   if(m.pair===true){
+     manual=connection();
+     try{
+       await manual.ready;connected=true;await manual.step(true);
+       $('#link').classList.add('ready');$('#link').lastChild.textContent='模拟器已连接';
+       log('就绪','已识别独立窗口，等待新消息');log('白名单','林晓、陈屿');lock();
+     }catch(err){log('错误',err.message,'red');disconnected();}
+     return;
+   }
+   const job=pending.get(m.id);
+   if(!job)return;
+   pending.delete(m.id);clearTimeout(job.timer);
+   if(m.data?.bounds){
+     const b=m.data.bounds;$('#viewport').textContent=b[2]+' × '+b[3]+' · '+m.data.scale+'×';
+   }
+   if(m.error)job.reject(Error(m.error));else job.resolve(m.data);
+ };
+ transport.onclose=event=>{
+   disconnected();
+   if(event.code===4001)log('提示','此房间已有控制台，请关闭重复的页面。','amber');
+   else setTimeout(pair,1500);
+ };
+}
+$('#theme').onclick=async()=>{$('#theme i').innerHTML=icon(await invoke({op:'theme'})?'sun':'moon');};
+$('#open').onclick=()=>window.open('/?room='+encodeURIComponent(room),'wechat-sandbox-'+room,'popup,width=1000,height=750');
+showCases();lock();
+fetch('/mode').then(r=>r.json()).then(config=>{
+ mode=config;
+ $('#model').textContent=mode.cloud?'云端 · '+mode.model:'离线 · 本地知识库';
+ $('#warning').hidden=!mode.cloud;
+ pair();
+}).catch(()=>log('异常','读取模型配置失败，请重新启动模拟器','red'));
+setInterval(()=>{if($('#auto').checked)tick();},1000);

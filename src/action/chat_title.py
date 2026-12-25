@@ -59,6 +59,15 @@ def _title_area(header):
     edges = np.abs(np.diff(gray, axis=1)) >= 5
     left, right = int(header.width * .18), int(header.width * .50)
     dividers = np.flatnonzero(edges[:, left:right].mean(axis=0) >= .90) + left + 1
+    # A 1pt separator can produce two opposite transitions (1px or 2px on Retina).
+    # Only coalesce a single continuous stroke. Wider gaps and multiple rules stay ambiguous.
+    if len(dividers) == 2 and dividers[1] - dividers[0] <= 2:
+        a, b = dividers
+        start = gray[:, a] - gray[:, a - 1]
+        end = gray[:, b] - gray[:, b - 1]
+        opposite = ((start >= 5) & (end <= -5)) | ((start <= -5) & (end >= 5))
+        if opposite.mean() >= .90 and not edges[:, a:b - 1].any():
+            dividers = dividers[1:]
     if len(dividers) != 1:
         return None
     return header.crop((int(dividers[0]) + 2, 0, int(header.width * .80), header.height))

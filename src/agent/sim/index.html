@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>微信 · 本地模拟</title>
+<link rel="stylesheet" href="/sim/style.css">
+<link rel="icon" href="/sim/icon.svg">
+<script src="/sim/common.js" defer></script>
+<script src="/sim/ui.js" defer></script>
+<script src="/sim/client.js" defer></script>
+</head>
+<body class="standalone">
+    <div id="wechat">
+      <div class="rail">
+        <div class="lights"><b></b><b></b><b></b></div>
+        <button id="profile" title="我的资料"></button>
+        <button id="chats" title="聊天" class="on"><i data-icon="chat"></i><em id="unread"></em></button>
+        <button id="contacts" title="通讯录"><i data-icon="contacts"></i></button>
+        <button id="starred" title="收藏"><i data-icon="box"></i></button>
+        <button id="moments" title="朋友圈"><i data-icon="circle"></i></button>
+        <button id="files" title="文件"><i data-icon="folder"></i></button>
+        <div class="spacer"></div>
+        <button id="phone" title="手机登录状态"><i data-icon="phone"></i></button>
+        <button id="more" title="设置"><i data-icon="menu"></i></button>
+      </div>
+      <div class="list">
+        <div class="search"><label><i data-icon="search"></i><input id="filter" type="search" placeholder="搜索" aria-label="搜索会话"></label><button id="plus" title="发起聊天"><i data-icon="plus"></i></button></div>
+        <nav id="rows" aria-label="聊天列表"></nav>
+      </div>
+      <div class="chat">
+        <div class="title"><strong id="title"></strong><button id="details" title="聊天信息"><i data-icon="dots"></i></button></div>
+        <div id="messages" aria-live="polite"></div>
+        <div class="editor">
+          <textarea id="draft" spellcheck="false" aria-label="微信输入框"></textarea>
+          <div class="tools">
+            <button id="emoji" title="表情"><i data-icon="smile"></i></button>
+            <button id="file" title="模拟文件"><i data-icon="folder"></i></button>
+            <button id="cut" title="截图说明"><i data-icon="cut"></i></button>
+            <button id="history" title="聊天记录"><i data-icon="history"></i></button>
+            <div class="spacer"></div>
+            <button id="voice" title="语音通话"><i data-icon="call"></i></button>
+            <button id="video" title="视频通话"><i data-icon="camera"></i></button>
+            <button id="send" hidden>发送</button>
+          </div>
+        </div>
+        <div id="toast" hidden></div>
+      </div>
+    </div>
+<dialog id="popup"><div class="line"><h2 id="popTitle"></h2><button id="close" title="关闭"><i data-icon="close"></i></button></div><div id="popBody"></div></dialog>
+</body>
+</html>

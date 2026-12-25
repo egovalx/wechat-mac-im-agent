@@ -17,7 +17,6 @@ from wechat_reader.capture_lease import CaptureBusy, CaptureLease
 from wechat_reader.perception.smart_pipeline import QWEN_SYSTEM_PROMPT, _QwenAPIClient
 
 from src.action.chat_list_clicker import ChatListClicker
-from src.action.message_sender import TARGET_MISMATCH, WeChatMessageSender
 from src.action.system_automation import MacOSSystemAutomation
 from src.layout.profile import PROFILE_WECHAT_MAC_1760X1280
 from src.perception.bot_pipeline import BotPerceptionPipeline
@@ -25,6 +24,7 @@ from src.perception.bot_pipeline import BotPerceptionPipeline
 from .engine import Agent, LanguageModel, ModelError
 from .memory import Memory
 from .monitor import Monitor
+from .sender import PrivateSender
 from .settings import ROOT
 
 
@@ -106,28 +106,6 @@ class VisionClient(_QwenAPIClient):
             if message.get("sender") not in {"自己", "对方"}:
                 message["type"] = "unknown"
         return frame, QWEN_SYSTEM_PROMPT, raw, ""
-
-
-class PrivateSender(WeChatMessageSender):
-    """The personal assistant requires an exact private title even at paste/Return time."""
-
-    def _require_target(self, chat_name):
-        if not chat_name or self._read_chat_title() != chat_name:
-            raise RuntimeError(TARGET_MISMATCH)
-
-    def _focus_input(self):
-        rc, error = super()._focus_input()
-        if rc:
-            return rc, error
-        self._clear_clipboard()
-        text, copied, read = self._verify()
-        if copied or read or text:
-            raise RuntimeError("输入框已有草稿或无法确认内容，停止粘贴")
-        return 0, ""
-
-    def _clear_input(self, chat_name):
-        # Upstream normally deletes an unexpected draft and retries. Leave it for manual inspection.
-        raise RuntimeError("输入内容与生成结果不一致，停止重试")
 
 
 class DesktopControls(MacOSSystemAutomation):

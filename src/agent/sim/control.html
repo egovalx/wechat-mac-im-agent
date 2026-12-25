@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>知回 · 抓取控制台</title>
+<link rel="stylesheet" href="/sim/style.css">
+<link rel="icon" href="/sim/icon.svg">
+<script src="/sim/common.js" defer></script>
+<script src="/sim/knowledge.js" defer></script>
+<script src="/sim/runner.js" defer></script>
+</head>
+<body class="control">
+<header class="bar">
+  <div class="product"><img src="/sim/icon.svg" alt="" width="32" height="32"><h1>抓取控制台</h1></div>
+  <span class="isolation"><i data-icon="shield"></i>本地隔离 · 不连接微信</span>
+  <div class="head-tools">
+    <button id="theme" title="切换微信窗口外观" aria-label="切换微信窗口外观"><i data-icon="moon"></i></button>
+    <button id="reset"><i data-icon="refresh"></i>重置</button>
+    <button id="run" class="primary" disabled><i data-icon="play"></i>一键测试</button>
+  </div>
+</header>
+<main>
+  <div class="bar-state">
+    <span id="link"><b class="dot"></b>等待模拟微信窗口</span>
+    <span id="viewport"></span>
+    <button id="open">打开模拟微信 ↗</button>
+  </div>
+  <aside>
+    <div class="panelhead"><span id="model">正在检查模型</span><label class="toggle">自动轮询 <input type="checkbox" checked id="auto"></label></div>
+    <div class="tabs"><button id="manualTab" class="selected">模拟来信</button><button id="kbTab">知识库 <b id="kbCount"></b></button><button id="suiteTab">收发测试 <b id="count"></b></button></div>
+    <div id="warning" hidden>云端模式会提交模拟消息、历史和示例资料，并产生费用。请勿输入隐私信息。</div>
+    <section id="manual">
+      <form id="compose">
+        <label for="from">发信人</label>
+        <div class="select"><select id="from"></select><i data-icon="down"></i></div>
+        <label for="incoming">消息内容</label>
+        <textarea id="incoming" rows="3" placeholder="输入想要测试的消息…" maxlength="2000">那多少钱呢？</textarea>
+        <div id="examples"></div>
+        <div class="actions">
+          <button type="submit" class="primary" id="inject" disabled><i data-icon="send"></i>注入来信</button>
+          <button type="button" id="once" disabled>单步执行</button>
+        </div>
+      </form>
+      <div class="logs">
+        <div class="line"><h3>运行记录</h3><button id="clear">清空</button></div>
+        <div id="events" aria-live="polite"></div>
+      </div>
+    </section>
+    <section id="suite" hidden>
+      <div class="line"><h3 id="progress">等待测试</h3><button id="report" disabled><i data-icon="download"></i>导出报告</button></div>
+      <progress value="0" max="1"></progress>
+      <div class="suite-list" id="cases"></div>
+      <p id="suite-info">使用独立的模拟对话逐项执行，结束后恢复手动会话。</p>
+    </section>
+  </aside>
+</main>
+</body>
+</html>

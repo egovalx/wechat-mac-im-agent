@@ -27,3 +27,6 @@ uvicorn>=0.23.0
 # 本机历史原文检索，见 src/memory/history_search.py
 tokenizers>=0.23.1
 onnxruntime>=1.16.0
+
+# Local browser simulator
+websockets==15.0.1
