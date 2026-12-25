@@ -22,6 +22,7 @@ def knowledge(path: Path | None):
         and isinstance(row.get("unavailable", []), list)
         and isinstance(row.get("duration", ""), str)
         and isinstance(row.get("question", ""), str)
+        and isinstance(row.get("verbatim", False), bool)
         and all(
             isinstance(s, str) and s.strip()
             for s in [

@@ -31,6 +31,7 @@ class Decision:
     mode: str = ""
     calls: int = 0
     tokens: int = 0
+    verbatim: bool = False
 
 
 class ModelError(Exception):
@@ -210,6 +211,10 @@ class Agent:
             plan = resolve(self.rows, text, history, planner)
             index = {row["title"]: row["answer"] for row in self.rows}
             refs = {name: index[name] for name in plan.titles}
+        selected = [row for row in self.rows if row["title"] in plan.titles]
+        verbatim = any(row.get("verbatim") for row in selected)
+        if verbatim and len(selected) == 1 and selected[0].get("question"):
+            plan = Plan(selected[0]["question"].rstrip("？?") + "？", plan.titles)
         calculation = estimate(self.rows, plan.titles, text, history)
         if plan.mode == "review":
             intent, reply = "需本人处理", ""
@@ -239,7 +244,8 @@ class Agent:
             if calculation:
                 payload["核算"] = calculation
                 payload["计价项"] = [r["title"] for r in self.rows if "unit_price" in r]
-            intent, reply = self.generate(payload)
+            # Preserve the exact scope of timelines or other approved wording after retrieval.
+            intent, reply = offline(payload) if verbatim else self.generate(payload)
             if self.rows and model and reply:
                 # A price or deadline in a question does not make it a supported fact.
                 allowed = measurements("。".join([*refs.values(), calculation]))
@@ -257,6 +263,7 @@ class Agent:
             len(history),
             plan.query,
             plan.mode if not refs else "answer",
+            verbatim=verbatim,
             calls=model.usage.calls if model else 0,
             tokens=model.usage.tokens if model else 0,
         )

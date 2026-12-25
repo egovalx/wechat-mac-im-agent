@@ -184,3 +184,12 @@ def test_equivalent_lead_time_and_range_but_not_wrong_units(agent):
     assert ask(agent, "换时间提前多久说？").status == "demo"
     cloud_fixture(agent, plan, '{"intent":"改期","reply":"提前 1 小时就可以。"}')
     assert ask(agent, "改期要提前多久？").status == "review"
+
+
+def test_time_reference_is_not_shifted_to_after_completion(agent):
+    create = cloud_fixture(agent, '{"mode":"answer","query":"烧好后需要等多久？","titles":["作品烧制周期"]}')
+    result = ask(agent, "杯子做完还得等多久才能取？")
+    assert create.call_count == 1 and result.verbatim
+    assert "从制作到烧好" in result.query and "制作完成到烧好" in result.reply
+    assert "烧好后还" not in result.reply
+    assert ask(agent, "已经烧好后还要等多久？").mode == "missing"

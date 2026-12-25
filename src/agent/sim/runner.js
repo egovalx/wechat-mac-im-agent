@@ -67,7 +67,7 @@ async function tick(force=false,reset=false){
    if(r.query){
      if(mode.cloud)log('模型',r.calls?mode.model+' · '+r.calls+' 次请求 · '+r.tokens+' tokens':'本地规则处理');
      log('改写',r.query);
-     log('资料',r.sources.join('、')||({missing:'资料不足，待确认',clarify:'指代不明，先追问',chat:'非知识库对话'}[r.mode]||'未引用'));
+     log(r.verbatim?'原文':'资料',r.sources.join('、')||({missing:'资料不足，待确认',clarify:'指代不明，先追问',chat:'非知识库对话'}[r.mode]||'未引用'));
    }
    if(force&&r.status==='idle')log('抓取',r.chat+' · 画面中有 '+r.bubbles+' 条消息');
    if(r.status!=='idle'||force)log(statusNames[r.status]||r.status,r.chat+' · '+r.intent+(r.reply?' · '+r.reply:''),
@@ -197,7 +197,7 @@ async function runSuite(){
        await test(async (expected,question)=>{
          await pause(150);const r=await bridge.step();state=await invoke({op:'audit'});
          item.steps.push({chat:r.chat,status:r.status,intent:r.intent,...(question?
-           {question,query:r.query,mode:r.mode,sources:r.sources,reply:r.reply,calls:r.calls,tokens:r.tokens}: {})});
+           {question,query:r.query,mode:r.mode,sources:r.sources,reply:r.reply,calls:r.calls,tokens:r.tokens,verbatim:r.verbatim}: {})});
          verify(r.status===expected,'预期 '+expected+'，实际 '+r.status+' · '+r.intent);
          return r;
        });
@@ -212,7 +212,7 @@ async function runSuite(){
           add(detail,'strong','',turn.question);
           add(detail,'p','',turn.reply);
           add(detail,'small','','改写 · '+turn.query);
-          add(detail,'small','','来源 · '+(turn.sources.join('、')||'未引用'));
+          add(detail,'small','',(turn.verbatim?'引用原文 · ':'来源 · ')+(turn.sources.join('、')||'未引用'));
           if(mode.cloud)add(detail,'small','',turn.calls?turn.calls+' 次模型请求 · '+turn.tokens+' tokens':'本地规则处理');
        }
        if(item.error)add(detail,'p','',item.error);

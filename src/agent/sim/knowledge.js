@@ -7,7 +7,7 @@ const dialogs=[
  ]],
  ['指代消解 · 烧制周期',[
    ['做好的杯子可以自取吗？','作品领取',/自取|到店取|自己取/,/168/],
-   ['那要等多久才能拿到它？','作品烧制周期',/10.*14|十.*十四/,/小时|168/]
+   ['那要等多久才能拿到它？','作品烧制周期',/制作完成到烧好.*10.*14/,/小时|168/]
  ]],
  ['口语询价与人数追问',[
    ['周六去玩，人均得花多少呀？','课程费用',/168/,/下午|地铁/],
@@ -17,7 +17,7 @@ const dialogs=[
    ['泥巴和工具是另外收费的吗？','费用包含项目',/泥.*工具|工具.*泥/,/地铁|下午|每人/]
  ]],
  ['问题纠正 · 切换话题',[
-   ['我不是问价格，我是问成品多久能拿？','作品烧制周期',/10.*14|十.*十四/,/168|收费|每人/],
+   ['我不是问价格，我是问成品多久能拿？','作品烧制周期',/制作完成到烧好.*10.*14/,/168|收费|每人/],
    ['它可以寄给我吗？','作品领取',/到付/,/168|小时/]
  ]],
  ['多意图 · 费用与路线',[
@@ -44,6 +44,9 @@ const knowledgeCases=dialogs.map(([name,turns])=>[name,async (step,item)=>{
    await step('confirmed');
    const actual=latest(0);
    verify(actual===decision.reply,'实际气泡与生成结果不符');
+   if(topics==='作品烧制周期'){
+     verify(decision.verbatim&&!/烧好后.*(?:10|14)/.test(actual),'烧制时间起点错误');
+   }
    verify(decision.mode===mode,'意图类型不符 · '+decision.mode);
    verify(decision.sources.slice().sort().join('|')===topics.split('|').sort().join('|'),'来源不符 · '+(decision.sources.join('、')||'无'));
    verify(must.test(actual)&&!avoid.test(actual),'回答缺少要点或包含无关信息 · '+actual);
