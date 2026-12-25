@@ -102,7 +102,21 @@ def test_durable_isolated_memory_with_short_window(cfg, tmp_path):
     store.clear(A)
     assert store.context(A, 3) == ({}, []) and store.context(B, 3)[1]
     store.db.close()
-    assert learn("我叫什么") == learn("我喜欢什么") == {}
+    assert learn("我叫什么") == learn("我喜欢什么") == learn("记住我名字了吗") == learn("记住我叫什么") == {}
+
+
+def test_ocr_whitespace_normalized_send_confirmation(agent):
+    sender = Mock()
+    sender.send.return_value = ActionResult(True)
+    target = frame("旧", "多少钱？")
+    m = Monitor(agent, sender=sender, refresh=lambda: target)
+    m.step(frame("旧"))
+    decision = m.step(target)
+    assert decision.status == "pending" and "168" in decision.reply
+    # Simulate Vision OCR stripping spaces around numbers ("每人 168 元" -> "每人168元")
+    ocr_text = decision.reply.replace(" ", "")
+    assert m.step(frame("多少钱？", ">" + ocr_text)).status == "confirmed"
+
 
 
 def test_clock_and_kb(agent):

@@ -88,9 +88,9 @@ final class Windows: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDo
             """
         web.evaluateJavaScript(verify){ value,error in
             let message=value as? String ?? "loading"
-            if message.hasSuffix("通过") || self.attempts>130 {
+            if message.hasSuffix("通过") || self.attempts>160 {
                 print("WKWebView \(message)")
-                if message != "收发 12 / 12 通过 · 知识库 10 / 10 通过" { exit(1) }
+                if message != "收发 12 / 12 通过 · 知识库 18 / 18 通过" { exit(1) }
                 NSApp.terminate(nil)
             } else { DispatchQueue.main.asyncAfter(deadline:.now()+1){self.verify()} }
         }

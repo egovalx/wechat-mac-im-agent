@@ -201,3 +201,47 @@ def test_booking_does_not_promise_to_submit_a_request(agent):
     assert result.verbatim and create.call_count == 1
     assert "日期和人数" in result.reply and "由老师确认" in result.reply
     assert "提交" not in result.reply
+
+
+def test_missing_facts_do_not_misroute_to_seat_availability(agent):
+    parking = ask(agent, "停车位在哪？")
+    assert parking.mode == "missing" and "确认" in parking.reply
+    assert "余位" not in parking.reply and "名额" not in parking.reply
+    discount = ask(agent, "两位能打折吗？")
+    assert discount.mode == "missing" and "确认" in discount.reply
+    assert "余位" not in discount.reply and "名额" not in discount.reply
+
+
+def test_multi_course_pricing_and_duration_isolation(agent):
+    r1 = ask(agent, "拉坯体验课多少钱？")
+    assert r1.sources == ["拉坯体验课"] and "228" in r1.reply and "168" not in r1.reply
+    r2 = ask(agent, "那我们三个人一共多少？")
+    assert r2.sources == ["拉坯体验课"] and "684" in r2.reply and "504" not in r2.reply
+    r3 = ask(agent, "那它要上多久？")
+    assert r3.sources == ["拉坯课时长"] and "2.5" in r3.reply
+
+    c1 = ask(agent, "釉下彩绘课我们俩一共多少钱？", "陈屿")
+    assert c1.sources == ["釉下彩绘课"] and "256" in c1.reply
+    c2 = ask(agent, "那要上多久？", "陈屿")
+    assert c2.sources == ["釉下彩绘时长"] and "1.5" in c2.reply
+
+
+def test_negated_weekday_premise_and_store_hours_distinction(agent):
+    neg = ask(agent, "我工作日没空，周六下午有课吗？")
+    assert neg.mode == "answer" and neg.sources == ["周末陶艺课"] and "下午 2 点" in neg.reply
+    hours = ask(agent, "你们周几休息，几点关门？")
+    assert hours.mode == "answer" and hours.sources == ["营业时间"] and "19:00" in hours.reply
+    assert "下午 2 点" not in hours.reply
+    storage = ask(agent, "作品烧好了没空去拿能保管多久？烧裂了怎么办？")
+    assert storage.sources == ["作品保管与开裂说明"] and storage.verbatim and "30 天" in storage.reply
+
+
+def test_count_and_measurements_edge_cases():
+    assert count("我和朋友一起去") == 2
+    assert count("一家三口") == 3
+    assert count("第二位老师") is None
+    assert measurements("周六和周日这两天都有课") == set()
+    assert measurements("两个半小时") == {("2.5", "小时")}
+    assert measurements("一个半小时") == {("1.5", "小时")}
+    assert measurements("6 岁以上") == {("6", "岁")}
+

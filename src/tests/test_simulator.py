@@ -39,6 +39,8 @@ def test_local_settings_cannot_pick_up_desktop_environment(monkeypatch):
     monkeypatch.setenv("AGENT_KNOWLEDGE", "/nonexistent")
     with TestClient(simulator_app(), base_url=HOST) as browser:
         assert browser.get("/mode").json() == {"model": "offline", "cloud": False}
+        rows = browser.get("/knowledge").json()
+        assert len(rows) >= 20 and all("title" in r and "answer" in r for r in rows)
         assert not Settings.load(demo=True, isolated=True).key
     tab = TabSession(Mock())
     try:

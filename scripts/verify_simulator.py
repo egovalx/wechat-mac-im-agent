@@ -60,12 +60,19 @@ def pixels(page, control, folder):
                     unread=int(red.sum() > 45 * scale * scale),
                 )
             )
-        # Locate white and green connected components in the synthetic light chat pane.
+        # Locate light-gray incoming and green outgoing connected components in the synthetic light chat pane.
         r, g, b = array.transpose(2, 0, 1)
-        masks = [(False, (r == 255) & (g == 255) & (b == 255)), (True, (g > 210) & (r < 195) & (b < 175))]
+        masks = [
+            (False, (r >= 234) & (r <= 248) & (g >= 234) & (g <= 248) & (b >= 234) & (b <= 248)),
+            (True, (g > 210) & (r < 195) & (b < 175)),
+        ]
         bubbles = []
+        top_cut = 54 * scale
+        bottom_cut = max(top_cut, image.height - 158 * scale)
         for mine, mask in masks:
             mask[:, :boundary] = False
+            mask[:top_cut, :] = False
+            mask[bottom_cut:, :] = False
             labels, _ = ndimage.label(mask)
             for ys, xs in ndimage.find_objects(labels):
                 if xs.stop - xs.start < 45 * scale or ys.stop - ys.start < 25 * scale:
@@ -178,8 +185,8 @@ def check(args):
                 control.locator(".transcript:visible").first.scroll_into_view_if_needed()
                 control.screenshot(path=output / (name + "-example.png"))
                 print(report["model"], [(it["name"], it.get("error", "通过")) for it in cases], flush=True)
-                assert len(cases) == 10 and all(it["pass"] for it in cases)
-                assert sum(1 for case in cases for s in case["steps"] if "question" in s) == 15
+                assert len(cases) == 18 and all(it["pass"] for it in cases)
+                assert sum(1 for case in cases for s in case["steps"] if "question" in s) == 30
             elif args.ocr:
                 result = pixels(page, control, Path(tmp))
                 (output / "sim-ocr.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), "utf-8")
@@ -188,6 +195,7 @@ def check(args):
             else:
                 if args.dark:
                     control.locator("#theme").click()
+                    page.wait_for_function("() => document.querySelector('#wechat').classList.contains('dark')")
                 page.screenshot(path=output / (args.name + "-window.png"))
                 page.wait_for_timeout(900)
                 control.locator("#inject").click()
