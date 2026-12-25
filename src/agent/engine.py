@@ -4,6 +4,7 @@ import json
 import re
 import threading
 from dataclasses import dataclass, field
+from typing import Callable
 
 from .knowledge import (
     MEMORY_RECALL_RE,
@@ -47,6 +48,9 @@ class Decision:
 
 class ModelError(Exception):
     """Safe to display without leaking HTTP payloads or credentials."""
+
+
+ToolExecutor = Callable[[str, Event], tuple[str, str]]
 
 
 class LanguageModel:
@@ -258,11 +262,28 @@ def offline(payload):
 
 
 class Agent:
-    def __init__(self, settings: Settings, memory: Memory, generate):
+    def __init__(self, settings: Settings, memory: Memory, generate, *, tool_executor: ToolExecutor | None = None):
         self.cfg = settings
         self.memory = memory
         self.generate = generate
+        self.tool_executor = tool_executor
         self.rows = knowledge(settings.knowledge)
+
+    @staticmethod
+    def _system_tool(text: str) -> str | None:
+        """Recognize explicit system requests before the business knowledge planner runs."""
+        compact_text = compact(text)
+        if re.search(r"运行状态|服务状态|系统状态|微信版本|屏幕录制|控制权限|权限状态|模型配置", compact_text):
+            return "get_runtime_status"
+        if re.search(r"自动回复白名单|回复白名单|白名单.*联系人|待放行联系人|白名单列表", compact_text):
+            return "list_whitelist"
+        if re.search(r"当前微信聊天|当前会话|正在聊谁|当前窗口.*聊天", compact_text):
+            return "read_active_wechat_chat"
+        if re.search(r"联系人.*记忆|最近.*对话记忆|对话.*记忆", compact_text):
+            return "get_contact_memory"
+        if re.search(r"模拟.*(发|发送)|试发|不要真的发送|先不要.*发送", compact_text):
+            return "send_wechat_reply"
+        return None
 
     def reject(self, event):
         if not matches_whitelist(event.chat, self.cfg.contacts):
@@ -287,6 +308,12 @@ class Agent:
         facts, history = self.memory.context(event.chat, self.cfg.history)
         text = event.text.strip()
         facts.update(learn(text))
+        tool_name = self._system_tool(text) if self.tool_executor else None
+        if tool_name:
+            intent, reply = self.tool_executor(tool_name, event)
+            status = "demo" if demo else "draft"
+            self.memory.record(event.chat, event.id, text, reply, status, facts)
+            return Decision(status, intent, reply, facts=facts, turns=len(history), query=text, mode="tool")
         model = self.generate if isinstance(self.generate, LanguageModel) else None
         if model:
             model.begin_turn()

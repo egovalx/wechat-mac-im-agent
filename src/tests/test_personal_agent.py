@@ -470,6 +470,25 @@ def test_replaying_the_same_tail_does_not_duplicate_a_reply(agent):
     assert len(agent.memory.context(A, 5)[1]) == 1
 
 
+def test_explicit_system_questions_use_the_simulator_tool_executor(agent):
+    calls = []
+
+    def execute(name, event):
+        calls.append((name, event.text))
+        return "工具结果", "已返回工具结果"
+
+    agent.tool_executor = execute
+    status = agent.handle(Event("tool-1", A, "帮我检查当前服务状态"), demo=True)
+    whitelist = agent.handle(Event("tool-2", A, "现在有哪些联系人在自动回复白名单里"), demo=True)
+
+    assert status.mode == "tool" and status.reply == "已返回工具结果"
+    assert whitelist.mode == "tool"
+    assert calls == [
+        ("get_runtime_status", "帮我检查当前服务状态"),
+        ("list_whitelist", "现在有哪些联系人在自动回复白名单里"),
+    ]
+
+
 def test_private_sender_clicks_wechat_send_button_on_desktop(monkeypatch):
     from src.action.system_automation import MacOSSystemAutomation
 

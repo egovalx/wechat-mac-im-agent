@@ -88,6 +88,8 @@ AGENT_OCR_MAX_TOKENS=4096
 
 模拟器控制台的“测知识库”会自动执行 18 组、30 轮合成对话。真实镜像还应单独检查当前聊天名、侧栏未读数、消息方向和窗口异常提示。`qwen3.7-flash` 的识别失败时不得继续发送。
 
+模拟微信聊天也支持几个安全的系统工具问题。直接输入“帮我检查当前服务是否正常”“现在有哪些联系人在自动回复白名单里”“查看林晓最近的对话记忆”或“帮我模拟给林晓发一句好的，先不要真的发送”，Agent 会分别返回模拟运行状态、白名单、联系人记忆或 `dry_run` 结果。模拟器中的这些操作只读取本地模拟状态，发送始终只显示在模拟微信，不会调用真实微信。
+
 交付目录中的 [操作视频](deliverables/agent-demo.mp4) 记录了真实模型处理合成会话的过程，演示中没有接入个人微信。完整测试步骤见 [验收记录](docs/agent-acceptance.md)。
 
 ## 2　连接微信
@@ -177,7 +179,7 @@ AGENT_MCP_TOKEN="your-secret" .venv/bin/python run_agent.py mcp --transport http
 
 完整 10 个 Tool / 4 个 Resource 的输入输出协议与客户端接入配置见 [MCP 服务接入指南](docs/mcp.md)。
 
-MCP 服务需要配置到 Claude Desktop、Cursor 或其他 MCP 客户端后，才能在问答界面中使用。连接成功后可以直接询问“查询手捏陶体验课多少钱”“查看林晓最近的对话记忆”或“检查当前微信版本和权限”。先测试 `generate_reply`、`search_knowledge`、`get_contact_memory` 和 `get_runtime_status`，`send_wechat_reply` 默认是 `dry_run`，不要在首次验证时开启真实发送。
+MCP 服务需要配置到 Claude Desktop、Cursor 或其他 MCP 客户端后，才能在外部问答界面中使用。连接成功后可以直接询问“查询手捏陶体验课多少钱”“查看林晓最近的对话记忆”或“检查当前微信版本和权限”。先测试 `generate_reply`、`search_knowledge`、`get_contact_memory` 和 `get_runtime_status`，`send_wechat_reply` 默认是 `dry_run`，不要在首次验证时开启真实发送。模拟微信内的系统工具问答使用本地模拟执行器，真实 MCP 客户端则使用 `src/agent/mcp_server.py` 提供的 Tool 和 Resource。
 
 - `src/agent/desktop.py` 连接上游窗口感知（含 `AdaptiveLayoutParser` 任意尺寸适配）、macOS 操作和标题校验。
 - `src/agent/mirror.py` 提供真机镜像桥接（默认只读并降低误发风险，支持控制台界面内实时切换「真机自动回复」与未读自动切换）。
