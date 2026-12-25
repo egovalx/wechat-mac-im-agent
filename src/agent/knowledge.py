@@ -118,6 +118,11 @@ PURE_CHAT_RE = re.compile(
     r"拜拜|再见|哈哈+|呵呵+|嘿嘿+)[!！。.,，~～?？]*$"
 )
 
+MEMORY_RECALL_RE = re.compile(
+    r"刚才问|刚刚问|之前问|前面问|上[一]?[次句轮条]问|问了什?么|问过什?么|聊了什?么|聊过什?么|"
+    r"我叫什?么|我是谁|记得我|记住了什?么|我的偏好|我喜欢什?么|你还记得|记住我"
+)
+
 GENERAL_INQUIRY_STEMS = (
     "课程",
     "服务",
@@ -176,12 +181,21 @@ def _stem_fallback_titles(rows, query: str) -> tuple[str, ...]:
 
 
 def resolve(rows, text, history, planner=None):
+    from .memory import learn
+
     query = current_question(text)
+    compact_text = compact(text)
+    # Pure memory/history recall ("我刚才问了什么"/"我叫什么") must stay in chat mode so history is preserved
+    if MEMORY_RECALL_RE.search(compact_text):
+        return Plan(text.strip(), (), "chat")
+    # Pure preference/name setting ("以后要叫我小满") with no business question stays in chat mode
+    if learn(text) and not _has_direct_kb_signal(rows, query) and not _stem_fallback_titles(rows, query):
+        return Plan(text.strip(), (), "chat")
     if any(compact(term) in query for row in rows for term in row.get("unavailable", [])):
         return Plan(query, mode="missing")
     if planner:
         plan = planner(text, history, rows)
-        if plan.mode == "chat" and not plan.titles and not PURE_CHAT_RE.match(compact(text)):
+        if plan.mode == "chat" and not plan.titles and not PURE_CHAT_RE.match(compact_text):
             candidates = [query]
             plan_q = current_question(plan.query)
             if plan_q and plan_q not in candidates:

@@ -300,3 +300,47 @@ def test_qwen_chat_misclassification_recovers_kb_and_avoids_extra_retry(agent):
     decision4 = ask(agent, "你好")
     assert decision4.mode == "chat" and not decision4.sources and decision4.status == "demo"
 
+
+def test_natural_name_memory_and_history_recall_not_blocked(agent):
+    from src.agent.memory import learn
+
+    # Flexible Chinese name/preference learning without false positives on questions
+    assert learn("以后要叫我小满") == {"称呼": "小满"}
+    assert learn("以后记得叫我小满吧") == {"称呼": "小满"}
+    assert learn("直接喊我小满就好") == {"称呼": "小满"}
+    assert learn("以后要叫我小满，周末有什么课？") == {"称呼": "小满"}
+    assert learn("我叫什么名字？") == {}
+    assert learn("你记得我刚才问了什么吗？") == {}
+
+    # Turn 1: Save name ("以后要叫我小满") -> stays in chat mode, 1 LLM call, remembers 称呼=小满
+    c1 = cloud_fixture(agent, '{"intent":"记住称呼","reply":"好呀小满，我记住啦！"}')
+    d1 = ask(agent, "以后要叫我小满")
+    assert d1.status == "demo" and d1.facts.get("称呼") == "小满" and c1.call_count == 1
+
+    # Turn 2: Business question receives 记忆={"称呼":"小满"} alongside retrieved KB
+    c2 = cloud_fixture(
+        agent,
+        '{"mode":"answer","query":"体验课多少钱？","titles":["课程费用"]}',
+        '{"intent":"报价","reply":"小满，手捏陶体验课每人 168 元～"}',
+    )
+    d2 = ask(agent, "体验课多少钱？")
+    assert d2.status == "demo" and "168" in d2.reply
+    gen_payload = json.loads(c2.call_args_list[1].kwargs["messages"][1]["content"])
+    assert gen_payload["记忆"] == {"称呼": "小满"}
+
+    # Turn 3: Asking "我刚才问了什么课程和价格？" recalls history in 1 call & is NOT falsely blocked by 事实需复核
+    c3 = cloud_fixture(
+        agent,
+        '{"intent":"回忆对话","reply":"小满，你刚才问了体验课多少钱，我回复你每人 168 元～"}',
+    )
+    d3 = ask(agent, "我刚才问了什么课程和价格？")
+    assert d3.status == "demo" and d3.mode == "chat" and "168" in d3.reply and c3.call_count == 1
+    recall_payload = json.loads(c3.call_args_list[0].kwargs["messages"][1]["content"])
+    assert recall_payload["记忆"] == {"称呼": "小满"}
+    assert any("体验课多少钱" in q for q, _ in recall_payload["历史"])
+
+    # Offline mode also answers "刚才问了什么" naturally
+    agent.generate = offline
+    d4 = ask(agent, "我刚才问了什么问题？")
+    assert d4.status == "demo" and "小满" in d4.reply and "体验课多少钱" in d4.reply
+
