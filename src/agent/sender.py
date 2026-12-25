@@ -10,6 +10,10 @@ from .whitelist import contact_key
 class PrivateSender(WeChatMessageSender):
     """The personal assistant requires an exact private title even at paste/Return time."""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._last_verified_text = ""
+
     def _require_target(self, chat_name):
         actual = self._read_chat_title()
         if (
@@ -19,6 +23,41 @@ class PrivateSender(WeChatMessageSender):
             or contact_key(actual) != contact_key(chat_name)
         ):
             raise RuntimeError(TARGET_MISMATCH)
+
+    def _paste(self, delay: float, chat_name: str) -> tuple[int, str]:
+        """Use hardware key code 9 (V) so Chinese IMEs (拼音/搜狗/微信输入法) never swallow Cmd+V."""
+        self._require_target(chat_name)
+        script = f'''
+            tell application "System Events"
+                tell process "WeChat"
+                    if not frontmost then error "WeChat is not frontmost"
+                    key code 9 using command down
+                    delay {delay}
+                end tell
+            end tell
+        '''
+        rc, _, stderr = self.automation.run_applescript(script, timeout=5)
+        return rc, stderr[:200]
+
+    def _verify(self) -> tuple[str, int, int]:
+        """Use hardware key codes 0 (A) and 8 (C) so Chinese IMEs never break select-all/copy verification."""
+        script = '''
+            tell application "System Events"
+                tell process "WeChat"
+                    key code 0 using command down
+                    delay 0.2
+                    key code 8 using command down
+                    delay 0.2
+                end tell
+            end tell
+        '''
+        verify_rc, _, _ = self.automation.run_applescript(script, timeout=5)
+        ok, pasted_text = self.automation.get_clipboard_text()
+        pbpaste_rc = 0 if ok else 1
+        if not ok:
+            pasted_text = ""
+        self._last_verified_text = pasted_text
+        return pasted_text, verify_rc, pbpaste_rc
 
     def _focus_input(self):
         rc, error = super()._focus_input()
@@ -32,4 +71,6 @@ class PrivateSender(WeChatMessageSender):
 
     def _clear_input(self, chat_name):
         # Upstream normally deletes an unexpected draft and retries. Leave it for manual inspection.
-        raise RuntimeError("输入内容与生成结果不一致，停止重试")
+        if not self._last_verified_text:
+            raise RuntimeError("输入框未粘贴成功（未获焦点或被输入法拦截），停止重试")
+        raise RuntimeError(f"输入内容与生成结果不一致（读到 {len(self._last_verified_text)} 字），停止重试")

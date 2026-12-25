@@ -124,8 +124,8 @@ class WeChatMessageSender(MessageSender):
         if not ok or rect is None:
             _logger.warning(f"[Sender] 获取窗口坐标失败: {err}")
             return 1, f"获取窗口坐标失败: {err}"
-        click_x = int(rect.x + rect.width / 2)
-        click_y = int(rect.y + rect.height - 60)
+        click_x = int(rect.x + rect.width * 0.62)
+        click_y = int(rect.y + rect.height - 82)
         _logger.info(f"[Sender] focus 输入框: rect={rect}, click=({click_x}, {click_y})")
         if not self.automation.click_at(click_x, click_y):
             _logger.warning("[Sender] 点击输入框失败")
