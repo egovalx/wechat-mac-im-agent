@@ -12,6 +12,7 @@ from src.action.chat_title import title_reference
 from src.models.base import PerceptionResult, SenderType
 
 from .engine import Agent, Decision, Event
+from .knowledge import compact
 
 
 def usable(frame, contacts):
@@ -130,12 +131,14 @@ class Monitor:
             fresh = []
         else:
             fresh = appended(old, frame.messages, chat)
+            if not fresh and unread:
+                fresh = frame.messages[-unread:]
         self.previous[chat] = frame.messages
         if chat in self.pending:
             event_id, reply, submitted = self.pending[chat]
             if time.monotonic() - submitted > 300:
                 del self.pending[chat]
-            elif any(m.sender_type == SenderType.SELF and m.text.strip() == reply for m in fresh):
+            elif any(m.sender_type == SenderType.SELF and compact(m.text) == compact(reply) for m in fresh):
                 self.agent.memory.status(chat, event_id, "confirmed")
                 del self.pending[chat]
                 if fresh[-1].sender_type == SenderType.SELF:
