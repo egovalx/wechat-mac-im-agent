@@ -1,13 +1,23 @@
 """Conservative send policy shared between desktop and isolated test surfaces."""
 
+from wechat_reader.utils.chat_utils import _is_group_chat_name
+
 from src.action.message_sender import TARGET_MISMATCH, WeChatMessageSender
+
+from .whitelist import contact_key
 
 
 class PrivateSender(WeChatMessageSender):
     """The personal assistant requires an exact private title even at paste/Return time."""
 
     def _require_target(self, chat_name):
-        if not chat_name or self._read_chat_title() != chat_name:
+        actual = self._read_chat_title()
+        if (
+            not chat_name
+            or not actual
+            or _is_group_chat_name(actual)
+            or contact_key(actual) != contact_key(chat_name)
+        ):
             raise RuntimeError(TARGET_MISMATCH)
 
     def _focus_input(self):

@@ -7,6 +7,8 @@ import time
 import unicodedata
 from collections import Counter
 
+from dataclasses import replace
+
 from wechat_reader.store import _match_single, _normalize_sender, _normalize_text
 from wechat_reader.utils.chat_utils import _is_group_chat_name
 
@@ -15,7 +17,7 @@ from src.models.base import PerceptionResult, SenderType
 
 from .engine import Agent, Decision, Event
 from .knowledge import compact
-from .whitelist import contact_key, matches_whitelist
+from .whitelist import canonical_contact, contact_key, matches_whitelist
 
 
 def usable(frame, contacts):
@@ -85,6 +87,10 @@ def signature(frame):
     return [(m.sender_type, m.message_type, m.text, m.account, m.chatroom_id) for m in frame.messages]
 
 
+def _same_frame_messages(old, current, chat):
+    return len(old) == len(current) and all(_same_bubble(a, b, chat) for a, b in zip(old, current))
+
+
 def frame_event_id(frame):
     # A stable ID protects against a scroll back to the same incoming tail.
     # OCR has no guaranteed WeChat message ID, so prefer skipping identical ambiguous repeats.
@@ -111,9 +117,9 @@ class Monitor:
         # Upstream's cached frames intentionally have no messages or debug information.
         if not frame.messages and frame.debug_info is None:
             return Decision("idle", "画面未变化")
-        name = frame.chat_name
+        name = canonical_contact(frame.chat_name, self.agent.cfg.contacts)
         selected, self.selected = self.selected, None
-        unread = selected[1] if selected and selected[0] == name else 0
+        unread = selected[1] if selected and contact_key(selected[0]) == contact_key(name) else 0
         if usable(frame, self.agent.cfg.contacts):
             result = self._receive(frame, unread)
             if result.status != "idle":
@@ -160,7 +166,7 @@ class Monitor:
         return int(text) if text.isdecimal() and 0 < int(text) <= 99 else 0
 
     def _receive(self, frame, unread):
-        chat = frame.chat_name
+        chat = canonical_contact(frame.chat_name, self.agent.cfg.contacts)
         if self.badges is not None:
             self.badges[contact_key(chat)] = 0
         if not frame.messages:
@@ -219,14 +225,17 @@ class Monitor:
         checked = self.refresh()
         if (
             not usable(checked, self.agent.cfg.contacts)
-            or checked.chat_name != chat
-            or signature(frame) != signature(checked)
+            or contact_key(checked.chat_name) != contact_key(chat)
+            or not _same_frame_messages(frame.messages, checked.messages, chat)
         ):
             decision.status = "stale"
         else:
             self.agent.memory.status(chat, event.id, "pending")
             self.pending[chat] = (event.id, decision.reply, time.monotonic())
-            result = self.sender.send(decision.reply, chat_name=chat, reference=title_reference(checked))
+            ref = title_reference(checked)
+            if ref and ref.name != chat:
+                ref = replace(ref, name=chat)
+            result = self.sender.send(decision.reply, chat_name=chat, reference=ref)
             decision.status = "pending" if result.success or result.unconfirmed else "failed"
             if decision.status == "failed":
                 del self.pending[chat]

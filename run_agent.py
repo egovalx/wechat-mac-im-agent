@@ -57,6 +57,7 @@ def main():
     live.add_argument("--once", action="store_true", help="仅检查首帧识别，不切换或回复")
     live.add_argument("--ui", action="store_true", help="同时启动本机白名单热管理页（无需重启即时生效）")
     live.add_argument("--ui-port", type=int, default=8769, help="白名单热管理页端口，默认 8769")
+    live.add_argument("--provider", choices=[*PROVIDERS, "custom"], help="选择云端模型供应商（默认读 .env 配置）")
     allow_cmd = commands.add_parser("allow", help="无需重启，动态将私聊联系人加入白名单（无参数时查看当前列表）")
     allow_cmd.add_argument("names", nargs="*", help="私聊完整备注名")
     deny_cmd = commands.add_parser("deny", help="无需重启，动态将联系人移出白名单")
@@ -73,7 +74,7 @@ def main():
     imp.add_argument("--provider", choices=[*PROVIDERS, "custom"], help="选择云端供应商，需配合 --llm")
     args = parser.parse_args()
     if getattr(args, "provider", None):
-        if not args.llm:
+        if args.command != "watch" and not args.llm:
             parser.error("--provider 需要同时指定 --llm")
         os.environ["AGENT_PROVIDER"] = args.provider
     os.umask(0o077)

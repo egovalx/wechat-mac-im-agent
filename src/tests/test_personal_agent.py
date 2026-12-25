@@ -118,6 +118,37 @@ def test_ocr_whitespace_normalized_send_confirmation(agent):
     assert m.step(frame("多少钱？", ">" + ocr_text)).status == "confirmed"
 
 
+def test_live_watch_send_tolerates_ocr_name_and_punctuation_jitter(cfg):
+    live_cfg = replace(cfg, contacts=frozenset({"昱垚-changl"}))
+    store = Memory(":memory:")
+    try:
+        agent = Agent(live_cfg, store, offline)
+        sender = Mock()
+        sender.send.return_value = ActionResult(True)
+        # Recheck screenshot flips title dash & punctuation ("昱垚--changl" / "多少钱?")
+        recheck = frame("旧", "多少钱?", name="昱垚--changl")
+        m = Monitor(agent, sender=sender, refresh=lambda: recheck)
+        # Baseline read as double-dash
+        assert m.step(frame("旧", name="昱垚--changl")).status == "idle"
+        # Incoming question read with space before dash -> still matches baseline & sends under canonical name
+        decision = m.step(frame("旧", "多少钱？", name="昱垚 -changl"))
+        assert decision.status == "pending" and "168" in decision.reply
+        sender.send.assert_called_once_with(decision.reply, chat_name="昱垚-changl", reference=None)
+        # Confirmation read as single-dash -> cleanly confirms pending send
+        assert m.step(frame("多少钱？", ">" + decision.reply.replace(" ", ""), name="昱垚-changl")).status == "confirmed"
+
+        # PrivateSender allows dash jitter on same private contact while still rejecting groups & different names
+        ps = PrivateSender()
+        ps._read_chat_title = Mock(return_value="昱垚--changl")
+        assert ps.target_matches("昱垚-changl")
+        ps._read_chat_title = Mock(return_value="昱垚-changl(3)")
+        assert not ps.target_matches("昱垚-changl")
+        ps._read_chat_title = Mock(return_value="昱垚-changl二号")
+        assert not ps.target_matches("昱垚-changl")
+    finally:
+        store.db.close()
+
+
 def test_parse_json_object_handles_think_tags_and_surrounding_text():
     assert LanguageModel._parse_json_object('<think>先分析一下</think>\n{"intent":"问候","reply":"你好"}') == {
         "intent": "问候",
