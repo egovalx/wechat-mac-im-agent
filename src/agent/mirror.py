@@ -403,10 +403,29 @@ class MirrorBridge:
                 decision=dec_dict,
             )
         elif decision.status in ("blocked", "review"):
+            if decision.status == "review" and decision.reply and not self._live_send and chat_name in self._chats:
+                chat_entry = self._chats[chat_name]
+                now_hm = time.strftime("%H:%M")
+                chat_entry["messages"].append(
+                    {
+                        "self": True,
+                        "text": decision.reply,
+                        "kind": "text",
+                        "sender": "",
+                        "simReply": True,
+                        "time": now_hm,
+                    }
+                )
+                chat_entry["preview"] = "[转人工安抚] " + decision.reply
+                chat_entry["time"] = now_hm
+            detail = f"{chat_name} · {decision.intent}"
+            if decision.status == "review" and decision.reply:
+                detail += f" · 已回安抚：{decision.reply}"
             self._push_event_locked(
                 "拦截" if decision.status == "blocked" else "转人工",
-                f"{chat_name} · {decision.intent}",
+                detail,
                 tone="amber",
+                reply=decision.reply if decision.status == "review" else "",
                 decision=dec_dict,
             )
 

@@ -240,7 +240,7 @@ class Monitor:
                 self.previous.pop(chat, None)
                 self.selected = (chat, unread)
             raise
-        if self.sender is None or decision.status != "draft":
+        if self.sender is None or decision.status not in ("draft", "review") or not decision.reply:
             return decision
 
         checked = self.refresh()

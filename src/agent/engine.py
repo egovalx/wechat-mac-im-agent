@@ -128,7 +128,9 @@ class LanguageModel:
             "3) 问费用包含什么只选包含项不选单价，问开课时间不选时长，问改期/退款不选预约，问多久能拿只选烧制周期不选领取方式，问能否自取或寄送只选领取方式不选烧制周期；严格区分不同课程的价格、开课时间与时长、开课时间与营业时间；"
             "4) 尊重否定与前提纠正（如『我不是问A，我问B』忽略A；『我工作日没空，周六有课吗』只问周六）；"
             "5) 多轮追问（如『那它多久』『那我们俩呢』『可以寄吗』）只结合最近相关轮次消解，历史中空回复表示未确认不可当成事实；"
-            "6) 没有任何历史时『这个要多久』等指代不明问题必须返回 clarify；7) 不要生成答案或解释。"
+            "6) 没有任何历史时『这个要多久』等指代不明问题必须返回 clarify；"
+            "7) 只有纯粹的寒暄/致谢/闲聊/称呼偏好才用 chat；凡询问课程、业务、价格、时间、地址或规则且目录中有相关条目，必须返回 mode=\"answer\" 并填入对应标题；"
+            "8) 不要生成答案或解释。"
         )
         catalog = {row["title"]: row.get("question") or "、".join(row["keywords"][:8]) for row in rows}
         payload = {"来信": text, "历史": history, "资料目录": catalog}
@@ -147,19 +149,41 @@ class LanguageModel:
 
     @staticmethod
     def _validate_plan(result, catalog):
-        query, mode, titles = (result.get(k) for k in ("query", "mode", "titles"))
+        query, mode, raw_titles = (result.get(k) for k in ("query", "mode", "titles"))
         if (
             not isinstance(query, str)
             or not query.strip()
             or len(query) > 500
             or mode not in ("answer", "missing", "clarify", "review", "chat")
-            or not isinstance(titles, list)
-            or len(titles) > 3
-            or any(not isinstance(t, str) or t not in catalog for t in titles)
-            or bool(titles) != (mode == "answer")
+            or not isinstance(raw_titles, list)
         ):
             raise ModelError("检索结果无效，已停止自动回复。")
-        return Plan(query.strip(), tuple(dict.fromkeys(titles)), mode)
+        by_compact = {compact(k): k for k in catalog}
+        val_hits: dict[str, list[str]] = {}
+        for k, v in catalog.items():
+            ck = compact(v)
+            if ck:
+                val_hits.setdefault(ck, []).append(k)
+        by_value = {ck: ks[0] for ck, ks in val_hits.items() if len(ks) == 1}
+        titles: list[str] = []
+        for item in raw_titles:
+            if not isinstance(item, str) or not item.strip():
+                raise ModelError("检索结果无效，已停止自动回复。")
+            if item in catalog:
+                titles.append(item)
+            else:
+                ck = compact(item)
+                mapped = by_compact.get(ck) or by_value.get(ck)
+                if not mapped:
+                    raise ModelError("检索结果无效，已停止自动回复。")
+                titles.append(mapped)
+        titles = list(dict.fromkeys(titles))[:3]
+        # Tolerate models returning valid catalog titles while leaving mode="chat"
+        if titles and mode == "chat":
+            mode = "answer"
+        if bool(titles) != (mode == "answer"):
+            raise ModelError("检索结果无效，已停止自动回复。")
+        return Plan(query.strip(), tuple(titles), mode)
 
     def __call__(self, payload):
         prompt = self.cfg.persona + (
@@ -296,11 +320,17 @@ class Agent:
                 # A price or deadline in a question does not make it a supported fact.
                 allowed = measurements("。".join([*refs.values(), calculation]))
                 amounts = measurements(reply)
-                if amounts - allowed or re.search(
+                unsupported = sorted(f"{v}{u}" for v, u in (amounts - allowed))
+                if unsupported or re.search(
                     r"已[经为您你帮]*(?:预约成功|订好|留好位|锁位|下单|退款|改期成功|办理|确认余位|登记成功)", reply
                 ):
-                    intent, reply = "事实需复核", ""
-        status = ("demo" if demo else "draft") if reply else "review"
+                    detail = f"未在资料中找到：{'、'.join(unsupported[:4])}" if unsupported else "包含未确认的办理承诺"
+                    intent, reply = f"事实需复核（{detail}）", ""
+        if reply:
+            status = "demo" if demo else "draft"
+        else:
+            status = "review"
+            reply = (self.cfg.handoff_reply or "").strip()
         self.memory.record(event.chat, event.id, text, reply, status, facts)
         return Decision(
             status,

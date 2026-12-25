@@ -145,7 +145,13 @@ def test_missing_title_or_false_price_not_sent(agent):
     assert agent.memory.context("林晓", 5) == ({}, [])
     cloud_fixture(agent, PRICE, '{"intent":"报价","reply":"特价 99 元。"}')
     decision = ask(agent, "两个人多少钱？")
-    assert decision.status == "review" and not decision.reply
+    assert decision.status == "review" and "99元" in decision.intent
+    assert "99" not in decision.reply and "确认" in decision.reply
+    # Clearing AGENT_HANDOFF_REPLY keeps review silent
+    agent.cfg = replace(agent.cfg, handoff_reply="")
+    cloud_fixture(agent, PRICE, '{"intent":"报价","reply":"特价 88 元。"}')
+    silent = ask(agent, "三个人多少钱？")
+    assert silent.status == "review" and not silent.reply
 
 
 def test_availability_never_uses_external_call(agent):
@@ -248,4 +254,49 @@ def test_count_and_measurements_edge_cases():
     assert measurements("两个半小时") == {("2.5", "小时")}
     assert measurements("一个半小时") == {("1.5", "小时")}
     assert measurements("6 岁以上") == {("6", "岁")}
+
+
+def test_qwen_chat_misclassification_recovers_kb_and_avoids_extra_retry(agent):
+    # 1. Planner mistakenly returns mode="chat" + titles=[] for a course inquiry -> recovered via KB (2 calls total)
+    create = cloud_fixture(
+        agent,
+        '{"mode":"chat","query":"你们有什么课程？","titles":[]}',
+        '{"intent":"课程介绍","reply":"我们有手捏陶、拉坯和釉下彩绘三门体验课，都适合零基础。"}',
+    )
+    decision = ask(agent, "你们有什么课程？")
+    assert decision.mode == "answer" and decision.sources == ["零基础与课程区别"]
+    assert decision.status == "demo" and decision.calls == create.call_count == 2
+
+    # 2. Planner returns valid title with mode="chat" or question value instead of title key -> normalized without retry
+    create2 = cloud_fixture(
+        agent,
+        '{"mode":"chat","query":"体验课多少钱？","titles":["手捏陶体验课每人多少钱"]}',
+        '{"intent":"报价","reply":"手捏陶体验课每人 168 元。"}',
+    )
+    decision2 = ask(agent, "体验课多少钱？")
+    assert decision2.mode == "answer" and decision2.sources == ["课程费用"]
+    assert decision2.status == "demo" and decision2.calls == create2.call_count == 2
+
+    # 3. Custom uploaded KB also recovers when planner returns chat on a general course question
+    agent.rows = [
+        {"title": "少儿编程课程", "keywords": ["编程", "Scratch"], "answer": "适合 6 岁以上，每周六上午开课。"},
+        {"title": "机器人课程", "keywords": ["机器人", "乐高"], "answer": "每周日下午开课。"},
+    ]
+    create3 = cloud_fixture(
+        agent,
+        '{"mode":"chat","query":"有哪些课程？","titles":[]}',
+        '{"intent":"课程介绍","reply":"目前有少儿编程课程和机器人课程。"}',
+    )
+    decision3 = ask(agent, "你们都有哪些课程？")
+    assert decision3.mode == "answer" and set(decision3.sources) == {"少儿编程课程", "机器人课程"}
+    assert decision3.status == "demo" and decision3.calls == create3.call_count == 2
+
+    # 4. Pure greeting stays chat and does not falsely pull KB entries
+    create4 = cloud_fixture(
+        agent,
+        '{"mode":"chat","query":"你好","titles":[]}',
+        '{"intent":"问候","reply":"你好呀！有什么可以帮你的吗？"}',
+    )
+    decision4 = ask(agent, "你好")
+    assert decision4.mode == "chat" and not decision4.sources and decision4.status == "demo"
 

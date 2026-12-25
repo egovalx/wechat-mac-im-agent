@@ -30,6 +30,7 @@ class Settings:
     ocr_model: str
     ocr_tokens: int
     provider: str = "auto"
+    handoff_reply: str = "这个问题我需要再向本人确认一下，稍后尽快回复您～"
 
     @classmethod
     def load(cls, demo=False, *, isolated=False):
@@ -73,4 +74,5 @@ class Settings:
             persona=env["AGENT_PERSONA"],
             ocr_model=env["AGENT_OCR_MODEL"],
             ocr_tokens=integer("AGENT_OCR_MAX_TOKENS", 512, 16384),
+            handoff_reply=env.get("AGENT_HANDOFF_REPLY", "这个问题我需要再向本人确认一下，稍后尽快回复您～").strip(),
         )

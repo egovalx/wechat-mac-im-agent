@@ -112,13 +112,91 @@ OUT_OF_SCOPE_RE = re.compile(
     r"天气|气温|下雨|股票|基金|代码|python|javascript|翻译|新闻|电影票|外卖|挂号|医院|机票|酒店|彩票|招聘|应聘|工资|wifi密码|无线网"
 )
 
+PURE_CHAT_RE = re.compile(
+    r"^(?:你好|您好|在吗|在不在|哈喽|hello|hi|早安|早上好|下午好|晚上好|晚安|"
+    r"谢谢|多谢|感谢|辛苦了|好的|好哒|好嘞|收到|明白|了解|知道了|嗯+|哦+|ok|好的谢谢|谢谢啦|不客气|"
+    r"拜拜|再见|哈哈+|呵呵+|嘿嘿+)[!！。.,，~～?？]*$"
+)
+
+GENERAL_INQUIRY_STEMS = (
+    "课程",
+    "服务",
+    "产品",
+    "项目",
+    "套餐",
+    "价格",
+    "费用",
+    "收费",
+    "报价",
+    "学费",
+    "时间",
+    "营业",
+    "地址",
+    "路线",
+    "预约",
+    "报名",
+    "改期",
+    "售后",
+    "保修",
+    "退款",
+)
+
+
+def _has_direct_kb_signal(rows, query: str) -> bool:
+    for row in rows:
+        title = compact(row.get("title", ""))
+        if title and title in query:
+            return True
+        if any(compact(w) in query for w in row.get("keywords", [])):
+            return True
+        if any(compact(w) in query for w in row.get("topic", [])):
+            return True
+    return False
+
+
+def _stem_fallback_titles(rows, query: str) -> tuple[str, ...]:
+    """Recover broad domain inquiries (e.g. '有什么课程') on arbitrary custom KBs when planner returned chat."""
+    matched_stems = [stem for stem in GENERAL_INQUIRY_STEMS if stem in query]
+    if not matched_stems:
+        return ()
+    scored: list[tuple[int, int, str]] = []
+    for idx, row in enumerate(rows):
+        hay = compact(f"{row.get('title', '')} {row.get('question', '')} {' '.join(row.get('keywords', []))}")
+        hits = sum(1 for stem in matched_stems if stem in hay)
+        if not hits:
+            continue
+        title = row.get("title", "")
+        overview_bonus = 2 if any(k in title for k in ("区别", "介绍", "总览", "说明", "目录", "全部")) else 0
+        title_bonus = 1 if any(stem in compact(title) for stem in matched_stems) else 0
+        scored.append((hits + overview_bonus + title_bonus, -idx, title))
+    if not scored:
+        return ()
+    scored.sort(reverse=True)
+    return tuple(dict.fromkeys(title for _, _, title in scored[:3]))
+
 
 def resolve(rows, text, history, planner=None):
     query = current_question(text)
     if any(compact(term) in query for row in rows for term in row.get("unavailable", [])):
         return Plan(query, mode="missing")
     if planner:
-        return planner(text, history, rows)
+        plan = planner(text, history, rows)
+        if plan.mode == "chat" and not plan.titles and not PURE_CHAT_RE.match(compact(text)):
+            candidates = [query]
+            plan_q = current_question(plan.query)
+            if plan_q and plan_q not in candidates:
+                candidates.append(plan_q)
+            for cand in candidates:
+                if _has_direct_kb_signal(rows, cand):
+                    recovered = local_plan(rows, cand, history)
+                    if recovered.mode == "answer" and recovered.titles:
+                        return Plan(plan.query or recovered.query, recovered.titles, "answer")
+            if not OUT_OF_SCOPE_RE.search(query):
+                for cand in candidates:
+                    stem_titles = _stem_fallback_titles(rows, cand)
+                    if stem_titles:
+                        return Plan(plan.query or f"{text.strip().rstrip('？?')}？", stem_titles, "answer")
+        return plan
     return local_plan(rows, query, history)
 
 
@@ -134,6 +212,8 @@ def local_plan(rows, query, history):
             found = []
             for row in rows:
                 terms = row.get(field, [])
+                if field == "keywords" and row.get("title"):
+                    terms = [*terms, row["title"]]
                 score = max((len(w) for w in terms if compact(w) in value), default=0)
                 if score:
                     found.append((score, row["title"]))

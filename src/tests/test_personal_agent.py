@@ -540,3 +540,22 @@ def test_private_sender_verify_reads_ax_value_and_falls_back_cleanly():
     assert (text3, v_rc3, p_rc3) == ("拖拽回读成功", 0, 0)
     auto3.drag_select.assert_called_once()
     assert sender_mod._COPY_MENU_SCRIPT in [c.args[0] for c in auto3.run_applescript.call_args_list]
+
+
+def test_review_sends_polite_handoff_reply_on_live_monitor(agent, cfg):
+    model = LanguageModel(cfg)
+    model.client = Mock()
+    model.client.chat.completions.create.side_effect = [
+        response('{"mode":"answer","query":"两人多少钱？","titles":["课程费用"]}'),
+        response('{"intent":"报价","reply":"内部特惠 99 元。"}'),
+    ]
+    agent.generate = model
+    sender = Mock()
+    sender.send.return_value = ActionResult(True)
+    target = frame("历史", "两个人多少钱？")
+    m = Monitor(agent, sender=sender, refresh=lambda: target)
+    m.step(frame("历史"))
+    decision = m.step(target)
+    assert decision.status == "pending" and "99元" in decision.intent
+    assert "99" not in decision.reply and "确认" in decision.reply
+    sender.send.assert_called_once_with(decision.reply, chat_name=A, reference=None)
