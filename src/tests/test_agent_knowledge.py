@@ -42,7 +42,11 @@ def test_providers_have_distinct_keys_and_generation_settings(name):
     assert not select_provider(params)[3]
     options = chat_options(SimpleNamespace(provider=name, model=spec.model, max_tokens=spec.tokens))
     if name == "minimax":
-        assert options == {"max_completion_tokens": 2048, "reasoning_effort": "low"}
+        assert options == {
+            "response_format": {"type": "json_object"},
+            "max_completion_tokens": 2048,
+            "reasoning_effort": "low",
+        }
     elif name in ("qwen", "deepseek"):
         assert options["response_format"] == {"type": "json_object"}
         if name == "deepseek":

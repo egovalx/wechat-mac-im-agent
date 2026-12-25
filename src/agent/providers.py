@@ -49,7 +49,7 @@ def select_provider(env):
 
 def chat_options(cfg):
     if cfg.provider == "minimax":
-        options = {"max_completion_tokens": cfg.max_tokens}
+        options = {"response_format": {"type": "json_object"}, "max_completion_tokens": cfg.max_tokens}
         if cfg.model.lower().startswith(("minimax-m3.1", "minimax-m4")):
             options["reasoning_effort"] = "low"
         return options

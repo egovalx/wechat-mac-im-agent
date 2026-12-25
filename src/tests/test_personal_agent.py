@@ -136,6 +136,21 @@ def test_parse_json_object_handles_think_tags_and_surrounding_text():
         LanguageModel._parse_json_object("unparseable text")
 
 
+def test_json_mode_retries_once_when_model_emits_plain_text(agent, cfg):
+    model = LanguageModel(cfg)
+    model.client = Mock()
+    create = model.client.chat.completions.create
+    create.side_effect = [
+        response('{"query":"有什么陶艺课程？","titles":["零基础与课程区别"],"mode":"answer"}'),
+        response("有3门零基础陶艺体验课：手捏陶、拉坯、釉下彩绘。"),
+        response('{"intent":"课程介绍","reply":"有手捏陶、拉坯和釉下彩绘三门体验课，都适合零基础。"}'),
+    ]
+    agent.generate = model
+    decision = agent.handle(Event("retry-1", A, "有什么陶艺课程？"), demo=True)
+    assert decision.status == "demo" and "手捏陶" in decision.reply
+    assert create.call_count == 3
+
+
 
 
 def test_clock_and_kb(agent):
