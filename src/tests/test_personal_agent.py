@@ -118,6 +118,25 @@ def test_ocr_whitespace_normalized_send_confirmation(agent):
     assert m.step(frame("多少钱？", ">" + ocr_text)).status == "confirmed"
 
 
+def test_parse_json_object_handles_think_tags_and_surrounding_text():
+    assert LanguageModel._parse_json_object('<think>先分析一下</think>\n{"intent":"问候","reply":"你好"}') == {
+        "intent": "问候",
+        "reply": "你好",
+    }
+    assert LanguageModel._parse_json_object('好的，结果如下：\n```json\n{"mode":"chat","query":"你好","titles":[]}\n```') == {
+        "mode": "chat",
+        "query": "你好",
+        "titles": [],
+    }
+    assert LanguageModel._parse_json_object('{"intent":"报价","reply":"168元"} 说明文字') == {
+        "intent": "报价",
+        "reply": "168元",
+    }
+    with pytest.raises(json.JSONDecodeError):
+        LanguageModel._parse_json_object("unparseable text")
+
+
+
 
 def test_clock_and_kb(agent):
     assert "星期" in agent.handle(Event("1", A, "今天星期几？")).reply

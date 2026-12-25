@@ -54,6 +54,31 @@ class LanguageModel:
         self.usage.calls = 0
         self.usage.tokens = 0
 
+    @staticmethod
+    def _parse_json_object(text: str) -> dict:
+        cleaned = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S | re.I).strip()
+        fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.S | re.I)
+        candidates = [fenced[1].strip()] if fenced else []
+        candidates.append(cleaned)
+        decoder = json.JSONDecoder()
+        for candidate in candidates:
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+            idx = candidate.find("{")
+            while idx != -1:
+                try:
+                    parsed, _ = decoder.raw_decode(candidate, idx)
+                    if isinstance(parsed, dict):
+                        return parsed
+                except json.JSONDecodeError:
+                    pass
+                idx = candidate.find("{", idx + 1)
+        raise json.JSONDecodeError("no valid JSON object found", cleaned, 0)
+
     def _json(self, prompt, payload):
         try:
             response = self.client.chat.completions.create(
@@ -71,12 +96,7 @@ class LanguageModel:
             choice = response.choices[0]
             if choice.finish_reason != "stop":
                 raise ValueError("incomplete output")
-            result = choice.message.content.strip()
-            fenced = re.fullmatch(r"```(?:json)?\s*(\{.*\})\s*```", result, flags=re.S | re.I)
-            parsed = json.loads(fenced[1] if fenced else result)
-            if not isinstance(parsed, dict):
-                raise ValueError("invalid object")
-            return parsed
+            return self._parse_json_object(choice.message.content or "")
         except Exception as exc:
             raise ModelError(f"生成失败（{type(exc).__name__}），未发送，请检查模型配置或网络。") from None
 
