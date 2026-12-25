@@ -15,13 +15,18 @@ from pathlib import Path
 from wechat_reader.utils.chat_utils import _is_group_chat_name
 
 SYSTEM_CHATS = frozenset({"服务号", "公众号", "订阅号", "微信团队", "文件传输助手"})
+EMOJI_RE = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+")
 
 
 def contact_key(name: str) -> str:
-    """Normalize benign OCR punctuation jitter (dash count/style, middle dots, spaces) without loosening identity."""
+    """Normalize benign OCR jitter (dashes, dots, emojis, CJK spacing) without loosening identity."""
     s = unicodedata.normalize("NFKC", (name or "").strip())
+    stripped = EMOJI_RE.sub("", s).strip()
+    if stripped:
+        s = stripped
     s = re.sub(r"[·・•∙⋅]", "·", s)
     s = re.sub(r"\s*[-‐‑‒–—―－]+\s*", "-", s)
+    s = re.sub(r"(?<=[\u4e00-\u9fff])\s+|\s+(?=[\u4e00-\u9fff])", "", s)
     s = re.sub(r"\s+", " ", s)
     return s
 

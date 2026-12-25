@@ -57,7 +57,7 @@ function avatar(parent,id){
 avatar($('#profile'),0);
 
 let state,toastTimer,quoting=null,whitelistNames=['林晓','陈屿'];
-const nameOf=id=>seeds[id][0];
+const nameOf=id=>state?.items?.[id]?.name??seeds[id]?.[0]??'';
 const draft=$('#draft'),thread=$('#messages');
 function now(){return new Date().toTimeString().slice(0,5);}
 
@@ -164,12 +164,17 @@ function renderBubbleContent(body,m){
   }
 }
 
-function renderClient(){
+function renderClient(preserveScroll=false){
+  const prevTop=thread.scrollTop;
   const item=state.items[state.active];
   $('#title').textContent=item.name;
   thread.replaceChildren();
-  add(thread,'div','stamp','10:12');
-  const baseLen=seeds[state.active]?.[3]?.length??-1;
+  if(!state.mirror){
+    add(thread,'div','stamp','10:12');
+  }else if(item.messages.length&&item.messages[0].time){
+    add(thread,'div','stamp',item.messages[0].time);
+  }
+  const baseLen=state.mirror?-1:(seeds[state.active]?.[3]?.length??-1);
   for(const [idx,m] of item.messages.entries()){
     if(baseLen>=0&&idx===baseLen&&m.time)add(thread,'div','stamp',m.time);
     if(m.recalled){
@@ -188,7 +193,7 @@ function renderClient(){
   }
   draft.value=item.draft;
   $('#send').disabled=!draft.value.trim();
-  thread.scrollTop=thread.scrollHeight;
+  thread.scrollTop=preserveScroll?prevTop:thread.scrollHeight;
   renderList();
   if(!$('#drawer').hidden)renderDrawer();
 }
@@ -206,34 +211,42 @@ function syncMirror(snap){
   if(!snap||!Array.isArray(snap.items))return;
   if(Array.isArray(snap.contacts))whitelistNames=snap.contacts;
   if(!snap.items.length){
-    state={active:0,items:[{name:'等待真机微信…',avatar:9,time:now(),unread:0,draft:'',group:false,pinned:false,muted:false,messages:[]}]};
+    state={active:0,mirror:true,items:[{name:'等待真机微信…',avatar:9,time:now(),unread:0,draft:'',group:false,pinned:false,muted:false,messages:[]}]};
     renderClient();
     return;
   }
-  const items=snap.items.map(it=>({
-    name:it.name,
-    avatar:avatarIdForName(it.name,it.group),
-    time:it.time||now(),
-    unread:it.unread||0,
-    draft:'',
-    group:Boolean(it.group),
-    pinned:false,
-    muted:Boolean(it.group),
-    preview:it.preview||'',
-    messages:(it.messages||[]).map(m=>({
-      self:Boolean(m.self),
-      text:m.text||'',
-      kind:m.kind||'text',
-      sender:m.sender||'',
-      senderAvatar:m.sender?avatarIdForName(m.sender,false):2,
-      simReply:Boolean(m.simReply),
-      time:m.time||''
-    }))
-  }));
+  const prevActive=state?.items?.[state.active];
+  const prevByName=new Map((state?.items||[]).map(it=>[it.name,it]));
+  const wasNearBottom=thread.scrollHeight-thread.scrollTop-thread.clientHeight<60;
+  const items=snap.items.map(it=>{
+    const prev=prevByName.get(it.name);
+    return {
+      name:it.name,
+      avatar:avatarIdForName(it.name,it.group),
+      time:it.time||now(),
+      unread:it.unread||0,
+      draft:prev?.draft||'',
+      group:Boolean(it.group),
+      pinned:Boolean(prev?.pinned),
+      muted:prev?Boolean(prev.muted):Boolean(it.group),
+      preview:it.preview||'',
+      messages:(it.messages||[]).map(m=>({
+        self:Boolean(m.self),
+        text:m.text||'',
+        kind:m.kind||'text',
+        sender:m.sender||'',
+        senderAvatar:m.sender?avatarIdForName(m.sender,false):2,
+        simReply:Boolean(m.simReply),
+        time:m.time||''
+      }))
+    };
+  });
   let activeIdx=items.findIndex(it=>it.name===snap.active);
   if(activeIdx<0)activeIdx=0;
-  state={active:activeIdx,items};
-  renderClient();
+  const nextActive=items[activeIdx];
+  const sameThread=Boolean(prevActive&&nextActive&&prevActive.name===nextActive.name&&prevActive.messages.length===nextActive.messages.length);
+  state={active:activeIdx,mirror:true,items};
+  renderClient(sameThread&&!wasNearBottom);
 }
 function openChat(id){
   state.active=id;

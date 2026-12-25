@@ -144,3 +144,66 @@ def test_build_adaptive_reader_lowers_both_capture_and_pipeline_min_dimensions(m
     assert reader.capture.min_effective_width == 500 and reader.capture.min_effective_height == 460
 
 
+def test_mirror_preserves_simulated_replies_across_ocr_name_bubble_jitter_and_rekey(tmp_path):
+    cfg = Settings.load(demo=True, isolated=True)
+    wl_path = tmp_path / "whitelist.json"
+    wl = WhitelistStore(wl_path, seed={"昱垚--changl"})
+    bridge = MirrorBridge(cfg, whitelist=wl, memory=Memory(":memory:"))
+    try:
+        # Frame 1: OCR reads "昱垚--changl" with 3 historical bubbles
+        assert bridge.process_frame(make_frame("昱垚--changl", "在吗？", "好的", "你好"))["status"] == "idle"
+
+        # Frame 2: OCR flips title to "昱垚 -changl" and a new real question arrives -> simReply #1
+        d1 = bridge.process_frame(make_frame("昱垚 -changl", "在吗？", "好的", "你好", "周六手捏陶多少钱？"))
+        assert d1["status"] == "draft" and "168" in d1["reply"]
+
+        # External process updates whitelist spelling to single dash "昱垚-changl"
+        ext = WhitelistStore(wl_path)
+        ext.remove("昱垚--changl")
+        ext.add("昱垚-changl")
+
+        # Transient empty OCR glitch frame must NOT wipe _real_tail or prior simReplies
+        assert bridge.process_frame(make_frame("昱垚-changl"))["status"] == "idle"
+
+        # Frame 3: OCR now reads "昱垚-changl", flips fullwidth punctuation ("在吗？" -> "在吗?"),
+        # drops 1 char on older bubble ("好的" -> "好"), prepends a partial top bubble, AND appends a follow-up!
+        d2 = bridge.process_frame(
+            make_frame(
+                "昱垚-changl",
+                "顶部半截消息",
+                "在吗?",
+                "好",
+                "你好",
+                "周六手捏陶多少钱？",
+                "那我们俩呢？",
+            )
+        )
+        assert d2["status"] == "draft" and "336" in d2["reply"]
+
+        # Frame 4: user sends a manual real message on real WeChat -> both previous simReplies MUST remain!
+        d3 = bridge.process_frame(
+            make_frame(
+                "昱垚-changl",
+                "在吗?",
+                "好",
+                "你好",
+                "周六手捏陶多少钱？",
+                "那我们俩呢？",
+                ">收到，我看看",
+            )
+        )
+        assert d3["status"] == "idle"
+
+        snap = bridge.state_snapshot()
+        assert len(snap["items"]) == 1
+        assert snap["items"][0]["name"] == "昱垚-changl"
+        msgs = snap["items"][0]["messages"]
+        sim_replies = [m["text"] for m in msgs if m.get("simReply")]
+        assert len(sim_replies) == 2
+        assert "168" in sim_replies[0] and "336" in sim_replies[1]
+        assert msgs[-1]["self"] is True and msgs[-1]["simReply"] is False and "收到" in msgs[-1]["text"]
+    finally:
+        bridge.stop()
+
+
+

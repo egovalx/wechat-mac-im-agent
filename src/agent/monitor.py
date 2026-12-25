@@ -1,11 +1,13 @@
 """React only to a new tail of incoming messages in an approved private chat."""
 
+import difflib
 import hashlib
 import json
 import time
+import unicodedata
 from collections import Counter
 
-from wechat_reader.store import _match_single
+from wechat_reader.store import _match_single, _normalize_sender, _normalize_text
 from wechat_reader.utils.chat_utils import _is_group_chat_name
 
 from src.action.chat_title import title_reference
@@ -34,13 +36,48 @@ def usable(frame, contacts):
     return not (ref and ref.ambiguous) and all(contact_key(m.chat_name) == key for m in frame.messages)
 
 
+def _same_bubble(a, b, chat):
+    if _match_single(a, b, chat):
+        return True
+    if a.sender_type != b.sender_type or a.message_type != b.message_type or a.message_type != "text":
+        return False
+    if _normalize_sender(chat, a) != _normalize_sender(chat, b):
+        return False
+    ta = unicodedata.normalize("NFKC", _normalize_text(a.text))
+    tb = unicodedata.normalize("NFKC", _normalize_text(b.text))
+    if not ta or not tb:
+        return False
+    return difflib.SequenceMatcher(None, ta, tb).ratio() >= 0.80
+
+
 def appended(old, current, chat):
     """Align visible bubbles. A scroll, lost anchor or OCR correction cannot trigger a reply."""
     if not old:
         return current
+    if not current:
+        return []
     for n in range(min(len(old), len(current)), 0, -1):
-        if all(_match_single(a, b, chat) for a, b in zip(old[-n:], current[:n])):
+        if all(_same_bubble(a, b, chat) for a, b in zip(old[-n:], current[:n])):
             return current[n:]
+    # Anchored fallback: tolerates a partial top bubble appearing/disappearing or a single
+    # older-bubble OCR glitch as long as the last anchor bubble old[-1] still matches.
+    for end_idx in range(len(current) - 1, 0, -1):
+        if not _same_bubble(old[-1], current[end_idx], chat):
+            continue
+        w = min(len(old), end_idx + 1)
+        if w < 2:
+            continue
+        matches = sum(
+            _same_bubble(a, b, chat)
+            for a, b in zip(old[-w:], current[end_idx + 1 - w : end_idx + 1])
+        )
+        mismatches = w - matches
+        if matches >= 2 and (
+            mismatches == 0
+            or (w >= 3 and mismatches <= 1 and matches / w >= 0.65)
+            or matches / w >= 0.75
+        ):
+            return current[end_idx + 1 :]
     return []
 
 
@@ -126,6 +163,8 @@ class Monitor:
         chat = frame.chat_name
         if self.badges is not None:
             self.badges[contact_key(chat)] = 0
+        if not frame.messages:
+            return Decision("idle", "无可见消息")
         old = self.previous.get(chat)
         # Only a newly observed sidebar badge authorizes reading the tail of an unseen chat.
         if unread and old is None:

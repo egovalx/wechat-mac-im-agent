@@ -78,12 +78,23 @@ def test_simulator_dynamic_whitelist_endpoints():
 def test_ocr_dash_and_dot_jitter_deduplicates_whitelist_without_loosening_identity(tmp_path):
     from src.agent.whitelist import contact_key, matches_whitelist
 
-    assert contact_key("昱垚-changl") == contact_key("昱垚--changl") == contact_key("昱垚—changl") == contact_key("昱垚 - changl")
+    assert (
+        contact_key("昱垚-changl")
+        == contact_key("昱垚--changl")
+        == contact_key("昱垚—changl")
+        == contact_key("昱垚 - changl")
+        == contact_key("昱垚 -changl")
+    )
+    assert contact_key("🌙林晓") == contact_key("林晓")
+    assert contact_key("👊棕西2025级1班") == contact_key("棕西 2025级 1班")
+    assert contact_key("🌙") == "🌙"
     assert contact_key("林晓") != contact_key("林晓二号")
+    assert contact_key("Alice Smith") != contact_key("AliceSmith")
 
     store = WhitelistStore(tmp_path / "wl.json", seed={"昱垚--changl"})
     assert matches_whitelist("昱垚-changl", store.current()) is True
     assert matches_whitelist("昱垚—changl", store.current()) is True
+    assert matches_whitelist("昱垚 -changl", store.current()) is True
     assert matches_whitelist("林晓二号", {"林晓"}) is False
     # Adding OCR dash variant does NOT create a duplicate entry or candidate
     assert store.note_candidate("昱垚-changl", "测试") is False

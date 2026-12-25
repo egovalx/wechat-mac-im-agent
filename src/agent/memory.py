@@ -73,3 +73,21 @@ class Memory:
         with self.db:
             self.db.execute("DELETE FROM turns WHERE chat=?", (chat,))
             self.db.execute("DELETE FROM contacts WHERE chat=?", (chat,))
+
+    def rename(self, old_chat: str, new_chat: str) -> None:
+        if not old_chat or not new_chat or old_chat == new_chat:
+            return
+        with self.db:
+            self.db.execute("UPDATE OR IGNORE turns SET chat=? WHERE chat=?", (new_chat, old_chat))
+            self.db.execute("DELETE FROM turns WHERE chat=?", (old_chat,))
+            old_row = self.db.execute("SELECT facts FROM contacts WHERE chat=?", (old_chat,)).fetchone()
+            if old_row:
+                cur_row = self.db.execute("SELECT facts FROM contacts WHERE chat=?", (new_chat,)).fetchone()
+                merged = json.loads(old_row[0])
+                if cur_row:
+                    merged.update(json.loads(cur_row[0]))
+                self.db.execute(
+                    "INSERT OR REPLACE INTO contacts VALUES(?,?)",
+                    (new_chat, json.dumps(merged, ensure_ascii=False)),
+                )
+                self.db.execute("DELETE FROM contacts WHERE chat=?", (old_chat,))

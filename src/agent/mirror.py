@@ -55,6 +55,7 @@ class MirrorBridge:
         self.monitor = Monitor(self.agent, sender=None, refresh=None, switch=None)
         self._reader_factory = reader_factory
         self._lock = threading.Lock()
+        self._agent_lock = threading.Lock()
         self._stop = threading.Event()
         self._paused = False
         self._thread: threading.Thread | None = None
@@ -83,13 +84,49 @@ class MirrorBridge:
             self.version += 1
 
     def clear_mirror(self) -> None:
-        with self._lock:
+        with self._agent_lock, self._lock:
             self._chats.clear()
             self._real_tail.clear()
             self._events.clear()
+            self._logged_chats.clear()
             self.active_chat = ""
             self.monitor.previous.clear()
             self.version += 1
+
+    def _rekey_chat_locked(self, old_name: str, new_name: str) -> None:
+        if not old_name or not new_name or old_name == new_name:
+            return
+        if old_name in self._chats:
+            old_entry = self._chats.pop(old_name)
+            if new_name not in self._chats:
+                old_entry["name"] = new_name
+                self._chats[new_name] = old_entry
+            else:
+                cur_entry = self._chats[new_name]
+                old_msgs = old_entry.get("messages") or []
+                cur_msgs = cur_entry.get("messages") or []
+                old_sim = sum(1 for m in old_msgs if m.get("simReply"))
+                cur_sim = sum(1 for m in cur_msgs if m.get("simReply"))
+                if (old_sim, len(old_msgs)) > (cur_sim, len(cur_msgs)):
+                    cur_entry["messages"] = old_msgs
+                    if old_entry.get("preview"):
+                        cur_entry["preview"] = old_entry["preview"]
+                    if old_entry.get("time"):
+                        cur_entry["time"] = old_entry["time"]
+        if old_name in self._real_tail:
+            old_tail = self._real_tail.pop(old_name)
+            if not self._real_tail.get(new_name):
+                self._real_tail[new_name] = old_tail
+        if old_name in self.monitor.previous:
+            old_prev = self.monitor.previous.pop(old_name)
+            if not self.monitor.previous.get(new_name):
+                self.monitor.previous[new_name] = old_prev
+        if old_name in self._logged_chats:
+            self._logged_chats.discard(old_name)
+            self._logged_chats.add(new_name)
+        self.memory.rename(old_name, new_name)
+        if self.active_chat == old_name:
+            self.active_chat = new_name
 
     def _sync_whitelist_locked(self) -> None:
         latest = self.whitelist.current()
@@ -97,6 +134,11 @@ class MirrorBridge:
             self.agent.cfg = replace(self.agent.cfg, contacts=latest)
             self._last_whitelist = latest
             self._force_refresh = True
+            for existing in list(self._chats):
+                if matches_whitelist(existing, latest):
+                    canon = canonical_contact(existing, latest)
+                    if canon != existing:
+                        self._rekey_chat_locked(existing, canon)
             self._push_event_locked(
                 "白名单",
                 "已热更新：" + ("、".join(sorted(latest)) if latest else "（空）"),
@@ -104,59 +146,55 @@ class MirrorBridge:
 
     def reply_current_tail(self, chat_name: str) -> dict | None:
         """Immediately answer the latest unanswered incoming tail in the simulator (mirror-only, zero risk)."""
-        with self._lock:
-            self._sync_whitelist_locked()
-            if not matches_whitelist(chat_name, self.agent.cfg.contacts):
-                return None
-            # Find the matching mirrored chat even if OCR spelled dashes differently before approval
-            key = contact_key(chat_name)
-            actual_key = next((k for k in self._chats if contact_key(k) == key), None)
-            if actual_key is None:
-                return None
-            canon = canonical_contact(chat_name, self.agent.cfg.contacts)
-            if actual_key != canon:
-                self._chats[canon] = self._chats.pop(actual_key)
-                self._chats[canon]["name"] = canon
-                if actual_key in self._real_tail:
-                    self._real_tail[canon] = self._real_tail.pop(actual_key)
-                if self.active_chat == actual_key:
-                    self.active_chat = canon
-            chat_name = canon
-            entry = self._chats.get(chat_name)
-            if not entry or entry.get("group") or not entry.get("messages"):
-                return None
-            # Collect consecutive incoming messages from the other person at the end of the chat
-            parts: list[str] = []
-            for m in reversed(entry["messages"]):
-                if m.get("self"):
-                    break
-                if m.get("kind", "text") != "text":
-                    return None
-                parts.append(m["text"])
-            if not parts:
-                return None
-            text = "\n".join(reversed(parts))
-            # Sync Monitor baseline so the next identical real screenshot will not duplicate this reply
-            if chat_name in self._real_tail:
-                self.monitor.previous[chat_name] = list(self._real_tail[chat_name])
-
-        from .engine import Event
-        import hashlib
-
-        event_id = "mirror-approve-" + hashlib.sha256(f"{chat_name}:{text}".encode()).hexdigest()[:24]
-        try:
-            decision = self.agent.handle(Event(event_id, chat_name, text), demo=True)
-        except ModelError as exc:
+        with self._agent_lock:
             with self._lock:
-                self._push_event_locked("模型异常", str(exc), tone="red")
-                self.version += 1
-            return {"status": "error", "intent": str(exc)}
+                self._sync_whitelist_locked()
+                if not matches_whitelist(chat_name, self.agent.cfg.contacts):
+                    return None
+                # Find the matching mirrored chat even if OCR spelled dashes/spaces differently before approval
+                key = contact_key(chat_name)
+                actual_key = next((k for k in self._chats if contact_key(k) == key), None)
+                if actual_key is None:
+                    return None
+                canon = canonical_contact(chat_name, self.agent.cfg.contacts)
+                if actual_key != canon:
+                    self._rekey_chat_locked(actual_key, canon)
+                chat_name = canon
+                entry = self._chats.get(chat_name)
+                if not entry or entry.get("group") or not entry.get("messages"):
+                    return None
+                # Collect consecutive incoming messages from the other person at the end of the chat
+                parts: list[str] = []
+                for m in reversed(entry["messages"]):
+                    if m.get("self"):
+                        break
+                    if m.get("kind", "text") != "text":
+                        return None
+                    parts.append(m["text"])
+                if not parts:
+                    return None
+                text = "\n".join(reversed(parts))
+                # Sync Monitor baseline so the next identical real screenshot will not duplicate this reply
+                if chat_name in self._real_tail:
+                    self.monitor.previous[chat_name] = list(self._real_tail[chat_name])
 
-        dec_dict = asdict(decision)
-        with self._lock:
-            self._record_decision_locked(chat_name, text, decision, dec_dict)
-            self.version += 1
-        return dec_dict
+            from .engine import Event
+            import hashlib
+
+            event_id = "mirror-approve-" + hashlib.sha256(f"{chat_name}:{text}".encode()).hexdigest()[:24]
+            try:
+                decision = self.agent.handle(Event(event_id, chat_name, text), demo=True)
+            except ModelError as exc:
+                with self._lock:
+                    self._push_event_locked("模型异常", str(exc), tone="red")
+                    self.version += 1
+                return {"status": "error", "intent": str(exc)}
+
+            dec_dict = asdict(decision)
+            with self._lock:
+                self._record_decision_locked(chat_name, text, decision, dec_dict)
+                self.version += 1
+            return dec_dict
 
     def _record_decision_locked(self, chat_name: str, incoming_preview: str, decision, dec_dict: dict) -> None:
         if decision.query:
@@ -217,6 +255,17 @@ class MirrorBridge:
         self._events.insert(0, entry)
         del self._events[60:]
 
+    @staticmethod
+    def _to_ui_msg(m, is_group: bool, now_hm: str) -> dict:
+        return {
+            "self": m.sender_type == SenderType.SELF,
+            "text": m.text,
+            "kind": m.message_type if m.message_type in ("text", "file", "voice") else "text",
+            "sender": "" if m.sender_type == SenderType.SELF else (m.sender if is_group else ""),
+            "simReply": False,
+            "time": now_hm,
+        }
+
     def _merge_real_messages_locked(self, chat_name: str, frame: PerceptionResult) -> None:
         entry = self._chats.setdefault(
             chat_name,
@@ -231,52 +280,41 @@ class MirrorBridge:
         )
         entry["group"] = bool(frame.is_group or _is_group_chat_name(chat_name))
         entry["unread"] = 0
+        if not frame.messages:
+            return
         now_hm = time.strftime("%H:%M")
 
         prev_real = self._real_tail.get(chat_name)
         if prev_real is None:
-            fresh = list(frame.messages)
-            # First time seeing this chat: replace seed messages with real visible history
-            entry["messages"] = [
-                {
-                    "self": m.sender_type == SenderType.SELF,
-                    "text": m.text,
-                    "kind": m.message_type if m.message_type in ("text", "file", "voice") else "text",
-                    "sender": "" if m.sender_type == SenderType.SELF else (m.sender if entry["group"] else ""),
-                    "simReply": False,
-                    "time": now_hm,
-                }
-                for m in fresh
-            ]
+            existing_sim = [m for m in entry["messages"] if m.get("simReply")]
+            seeded = [self._to_ui_msg(m, entry["group"], now_hm) for m in frame.messages]
+            # Never wipe prior simulated replies even if a chat key was re-initialized
+            entry["messages"] = seeded + existing_sim if existing_sim else seeded
         else:
             fresh = appended(prev_real, frame.messages, chat_name)
             for m in fresh:
-                entry["messages"].append(
-                    {
-                        "self": m.sender_type == SenderType.SELF,
-                        "text": m.text,
-                        "kind": m.message_type if m.message_type in ("text", "file", "voice") else "text",
-                        "sender": "" if m.sender_type == SenderType.SELF else (m.sender if entry["group"] else ""),
-                        "simReply": False,
-                        "time": now_hm,
-                    }
-                )
+                entry["messages"].append(self._to_ui_msg(m, entry["group"], now_hm))
         self._real_tail[chat_name] = list(frame.messages)
         if len(entry["messages"]) > 120:
             del entry["messages"][:-120]
         if entry["messages"]:
-            entry["preview"] = entry["messages"][-1]["text"]
-            entry["time"] = entry["messages"][-1].get("time") or now_hm
+            last = entry["messages"][-1]
+            entry["preview"] = ("[模拟回复] " if last.get("simReply") else "") + last["text"]
+            entry["time"] = last.get("time") or now_hm
 
     def _canonical_name_locked(self, raw_name: str) -> str:
         clean = (raw_name or "").strip()
         if not clean:
             return ""
-        # Match against active whitelist first, then existing mirrored chats, so OCR dash jitter
-        # (e.g. "昱垚-changl" vs "昱垚--changl") never splits into two chats or drops whitelist.
-        if matches_whitelist(clean, self.agent.cfg.contacts):
-            return canonical_contact(clean, self.agent.cfg.contacts)
         key = contact_key(clean)
+        # Match against active whitelist first, then existing mirrored chats, so OCR dash/space/emoji
+        # jitter (e.g. "昱垚-changl" / "昱垚--changl" / "昱垚 -changl") never splits chats or drops replies.
+        if matches_whitelist(clean, self.agent.cfg.contacts):
+            canon = canonical_contact(clean, self.agent.cfg.contacts)
+            for existing in list(self._chats):
+                if existing != canon and contact_key(existing) == key:
+                    self._rekey_chat_locked(existing, canon)
+            return canon
         for existing in self._chats:
             if contact_key(existing) == key:
                 return existing
@@ -358,40 +396,42 @@ class MirrorBridge:
 
     def process_frame(self, frame: PerceptionResult | None) -> dict:
         """Process one read-only PerceptionResult frame from real WeChat."""
-        with self._lock:
-            self._sync_whitelist_locked()
-            if frame is None:
-                self.status_text = "未检测到可见的真机微信窗口"
+        with self._agent_lock:
+            with self._lock:
+                self._sync_whitelist_locked()
+                if frame is None:
+                    self.status_text = "未检测到可见的真机微信窗口"
+                    self.version += 1
+                    return {"status": "error", "intent": "窗口不可用"}
+                if not frame.messages and frame.debug_info is None:
+                    return {"status": "idle", "intent": "画面未变化"}
+
+                frame = self._normalize_frame_locked(frame)
+                self.last_error = ""
+                self.status_text = f"真机已连接 · 当前会话：{frame.chat_name or '未知'}"
+                self._merge_sidebar_locked(frame)
+                if frame.chat_name:
+                    first_seen = frame.chat_name not in self._logged_chats
+                    self.active_chat = frame.chat_name
+                    self._merge_real_messages_locked(frame.chat_name, frame)
+                    if first_seen:
+                        self._logged_chats.add(frame.chat_name)
+                        in_wl = matches_whitelist(frame.chat_name, self.agent.cfg.contacts)
+                        self._push_event_locked(
+                            "真机同步",
+                            f"已读取会话「{frame.chat_name}」（{len(frame.messages)} 条消息）· "
+                            + ("在白名单内，等待对方下一条新消息自动回复" if in_wl else "未在白名单，可一键放行"),
+                        )
                 self.version += 1
-                return {"status": "error", "intent": "窗口不可用"}
-            if not frame.messages and frame.debug_info is None:
-                return {"status": "idle", "intent": "画面未变化"}
 
-            frame = self._normalize_frame_locked(frame)
-            self.last_error = ""
-            self.status_text = f"真机已连接 · 当前会话：{frame.chat_name or '未知'}"
-            self._merge_sidebar_locked(frame)
-            if frame.chat_name:
-                first_seen = frame.chat_name not in self._logged_chats
-                self.active_chat = frame.chat_name
-                self._merge_real_messages_locked(frame.chat_name, frame)
-                if first_seen:
-                    self._logged_chats.add(frame.chat_name)
-                    in_wl = matches_whitelist(frame.chat_name, self.agent.cfg.contacts)
-                    self._push_event_locked(
-                        "真机同步",
-                        f"已读取会话「{frame.chat_name}」（{len(frame.messages)} 条消息）· "
-                        + ("在白名单内，等待对方下一条新消息自动回复" if in_wl else "未在白名单，可一键放行"),
-                    )
-
-            # Run Monitor strictly read-only to decide whether a new incoming message warrants an AI reply
+            # Run Monitor strictly read-only without blocking /mirror/state polling during LLM calls
             decision = self.monitor.step(frame)
             dec_dict = asdict(decision)
             if decision.status in ("draft", "demo", "blocked", "review") and frame.chat_name:
                 incoming = frame.messages[-1].text if frame.messages else ""
-                self._record_decision_locked(frame.chat_name, incoming, decision, dec_dict)
-
-            self.version += 1
+                with self._lock:
+                    self._record_decision_locked(frame.chat_name, incoming, decision, dec_dict)
+                    self.version += 1
             return dec_dict
 
     def state_snapshot(self) -> dict:
