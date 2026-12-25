@@ -634,12 +634,14 @@ $('#viewKb').onclick=async()=>{
 function applyMirrorModeUI(snap){
   mirrorLiveSend=Boolean(snap.live_send);
   mirrorLiveSwitch=Boolean(snap.live_switch);
+  const accMissing=Boolean(snap.accessibility_missing)&&!mirrorLiveSend;
   $('#mirrorBar').classList.toggle('live-armed',mirrorLiveSend);
   $('#modeMirrorBtn').classList.toggle('selected',!mirrorLiveSend);
   $('#modeLiveBtn').classList.toggle('selected',mirrorLiveSend);
   $('#mirrorSwitchWrap').hidden=!mirrorLiveSend;
   $('#mirrorSwitchCheck').checked=mirrorLiveSwitch;
-  $('#mirrorAccBtn').hidden=!snap.accessibility_missing;
+  $('#mirrorAccBtn').hidden=!accMissing;
+  $('#mirrorAccBanner').hidden=!accMissing;
   const pill=$('#isolationPill');
   pill.classList.toggle('live-armed',mirrorLiveSend);
   if(mirrorLiveSend){
@@ -650,6 +652,12 @@ function applyMirrorModeUI(snap){
     $('#warning').textContent='真机镜像模式仅做只读截图识别，绝不点击或发送真机微信；所有自动回复只出现在左侧模拟微信窗口。如需真机发送，可直接在下方切换到「真机自动回复」。';
   }
 }
+async function openAccessibilitySettings(){
+  try{
+    await kbApi('/mirror/open-accessibility',{});
+    log('权限','已打开系统「辅助功能」设置，勾选终端后再点击「重新检测并开启」即可');
+  }catch(err){log('异常',err.message,'red');}
+}
 async function setMirrorSendMode(enabled,allowSwitch){
   try{
     const payload={enabled};
@@ -657,10 +665,11 @@ async function setMirrorSendMode(enabled,allowSwitch){
     const res=await kbApi('/mirror/send-mode',payload);
     applyMirrorModeUI(res);
     await pollMirror(true);
-    if(enabled&&!res.ok&&res.detail){
-      $('#mirrorStatus').textContent=res.detail;
-    }
-  }catch(err){log('异常',err.message,'red');}
+    return res;
+  }catch(err){
+    log('异常',err.message,'red');
+    return {ok:false,detail:err.message};
+  }
 }
 async function pollMirror(forceSync=false){
   if(!mode?.mirror)return;
@@ -701,19 +710,45 @@ $('#mirrorPermBtn').onclick=async()=>{
     log('权限','已打开系统「屏幕录制」设置，勾选终端后重开即可生效');
   }catch(err){log('异常',err.message,'red');}
 };
-$('#mirrorAccBtn').onclick=async()=>{
-  try{
-    await kbApi('/mirror/open-accessibility',{});
-    log('权限','已打开系统「辅助功能」设置，勾选终端后再点击「真机自动回复」即可开启');
-  }catch(err){log('异常',err.message,'red');}
+$('#mirrorAccBtn').onclick=openAccessibilitySettings;
+$('#mirrorAccOpen2').onclick=openAccessibilitySettings;
+$('#liveConfirmOpenAcc').onclick=openAccessibilitySettings;
+$('#mirrorAccRetry').onclick=async()=>{
+  const res=await setMirrorSendMode(true,false);
+  if(!res.ok&&res.accessibility_missing){
+    $('#liveConfirmErrText').textContent='仍未检测到「辅助功能」权限：请确认在系统设置 → 隐私与安全性 → 辅助功能 中已勾选「终端」；若刚勾选完仍未生效，按 ⌘Q 退出后重开即可。';
+    $('#liveConfirmOpenAcc').hidden=false;
+    $('#liveConfirmError').hidden=false;
+    $('#confirmLiveSend').textContent='我已开启，重新检测并启用';
+    $('#liveConfirmDialog').showModal();
+  }
 };
 $('#modeMirrorBtn').onclick=()=>{if(mirrorLiveSend)setMirrorSendMode(false);};
-$('#modeLiveBtn').onclick=()=>{if(!mirrorLiveSend)$('#liveConfirmDialog').showModal();};
+$('#modeLiveBtn').onclick=()=>{
+  if(mirrorLiveSend)return;
+  $('#liveConfirmError').hidden=true;
+  $('#liveConfirmOpenAcc').hidden=true;
+  $('#confirmLiveSend').textContent='确认开启真机自动回复';
+  $('#liveConfirmDialog').showModal();
+};
 $('#closeLiveConfirm').onclick=()=>$('#liveConfirmDialog').close();
 $('#cancelLiveConfirm').onclick=()=>$('#liveConfirmDialog').close();
 $('#confirmLiveSend').onclick=async()=>{
-  $('#liveConfirmDialog').close();
-  await setMirrorSendMode(true,false);
+  const btn=$('#confirmLiveSend');
+  btn.disabled=true;
+  try{
+    const res=await setMirrorSendMode(true,false);
+    if(res.ok&&res.live_send){
+      $('#liveConfirmDialog').close();
+      return;
+    }
+    $('#liveConfirmErrText').textContent=res.accessibility_missing
+      ?'尚未授予「辅助功能」权限，当前无法向真机微信发送消息。请点击下方按钮前往系统设置 → 隐私与安全性 → 辅助功能，勾选「终端」后再点击重新检测（若刚勾选仍未生效，按 ⌘Q 重开即可）。'
+      :(res.detail||'开启真机自动回复失败，请检查权限与配置。');
+    $('#liveConfirmOpenAcc').hidden=!res.accessibility_missing;
+    $('#liveConfirmError').hidden=false;
+    btn.textContent='我已开启，重新检测并启用';
+  }finally{btn.disabled=false;}
 };
 $('#mirrorSwitchCheck').onchange=()=>{
   if(mirrorLiveSend)setMirrorSendMode(true,$('#mirrorSwitchCheck').checked);

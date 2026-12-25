@@ -585,9 +585,22 @@ dialog.kb-modal:not([open]){display:none}
 .mirror-wl-form{display:flex;gap:6px}
 .mirror-wl-form input{flex:1;height:32px;border:1px solid #c8dfd4;border-radius:6px;padding:0 10px;background:#fff;font-size:12.5px;color:#1c2724}
 .mirror-wl-form button{height:32px;padding:0 12px;font-size:12px}
+.mirror-acc-banner{
+  padding:8px 10px;border-radius:7px;background:#fff4df;border:1px solid #ecc68c;color:#8a4f12;
+  display:flex;flex-direction:column;gap:7px;font-size:12px;line-height:1.5;
+}
+.mirror-acc-actions{display:flex;gap:6px;flex-wrap:wrap}
+.mirror-acc-actions button{height:28px;padding:0 10px;border-radius:6px;font-size:12px;border:1px solid #e0bc86;background:#fff;color:#8a4f12}
+.mirror-acc-actions button.primary{border:none;background:#c95b16;color:#fff}
 dialog.live-confirm-modal{width:min(460px,92vw)}
 .live-confirm-lead{margin:10px 0 8px;font-size:13px;color:#2c3b35;line-height:1.6}
-.live-confirm-list{margin:0 0 16px;padding-left:18px;font-size:12.5px;color:#4a5c55;line-height:1.7}
+.live-confirm-list{margin:0 0 14px;padding-left:18px;font-size:12.5px;color:#4a5c55;line-height:1.7}
+.live-confirm-err{
+  margin:0 0 14px;padding:10px 12px;border-radius:8px;background:#fff4df;border:1px solid #ecc68c;color:#8a4f12;
+  display:flex;flex-direction:column;gap:8px;font-size:12.5px;line-height:1.55;
+}
+.live-confirm-err p{margin:0}
+.live-confirm-err button{align-self:flex-start;height:30px;padding:0 12px;border-radius:6px;font-size:12px}
 .live-confirm-foot{display:flex;justify-content:flex-end;gap:8px}
 .live-confirm-foot button{height:34px;padding:0 14px;border-radius:7px;font-size:13px;border:1px solid #d5e0db;background:#fff;color:#273530}
 .live-confirm-foot .danger-btn{border:none;background:#c95b16;color:#fff;font-weight:550}

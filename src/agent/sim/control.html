@@ -50,6 +50,13 @@
           <span>自动切换白名单未读</span>
         </label>
       </div>
+      <div id="mirrorAccBanner" class="mirror-acc-banner" hidden>
+        <span>未能开启真机自动回复：需先在「系统设置 → 隐私与安全性 → 辅助功能」勾选「终端」，再重试（如刚勾选未生效，按 ⌘Q 重开即可）。</span>
+        <div class="mirror-acc-actions">
+          <button id="mirrorAccOpen2" type="button" class="primary">前往开启辅助功能 ↗</button>
+          <button id="mirrorAccRetry" type="button">重新检测并开启</button>
+        </div>
+      </div>
       <form id="mirrorAddWl" class="mirror-wl-form">
         <input id="mirrorWlInput" type="text" placeholder="输入真机私聊完整备注名，随时加入白名单…" maxlength="64">
         <button type="submit" class="primary">+ 加入白名单</button>
@@ -164,6 +171,10 @@
     <li>每次发送前自动二次截图复核、校验微信前台与私聊标题，输入框有手写草稿时立即停手；</li>
     <li>随时可点击「安全镜像（仅模拟机）」立即停发并切回零风控模拟；下次重启也会默认回到安全镜像。</li>
   </ul>
+  <div id="liveConfirmError" class="live-confirm-err" hidden>
+    <p id="liveConfirmErrText"></p>
+    <button id="liveConfirmOpenAcc" type="button" class="primary" hidden>前往系统设置开启「辅助功能」↗</button>
+  </div>
   <div class="live-confirm-foot">
     <button id="cancelLiveConfirm" type="button">保持安全镜像</button>
     <button id="confirmLiveSend" type="button" class="danger-btn">确认开启真机自动回复</button>
