@@ -331,12 +331,15 @@ def simulator_app(*, llm=False, mirror=None):
         return {"contacts": list(active_contacts), "candidates": list(recent_candidates)}
 
     @app.post("/contacts/add")
-    def add_contact(req: ContactRequest):
+    async def add_contact(req: ContactRequest):
         if mirror is not None:
             try:
                 res = mirror.whitelist.add(req.name)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from None
+            # In read-only mirror mode, immediately generate a simulated reply to the newly approved
+            # contact's latest unanswered incoming message so the user sees results right away.
+            await asyncio.to_thread(mirror.reply_current_tail, res["name"])
             snap = mirror.whitelist.snapshot()
             return {"ok": True, "added": res["added"], "name": res["name"], **snap}
         try:

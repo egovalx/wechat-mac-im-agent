@@ -97,11 +97,17 @@ def test_mirror_endpoints_hot_whitelist_and_hot_knowledge(tmp_path):
             assert not any(m["simReply"] for m in state["items"][0]["messages"])
 
             # 1-click hot-add 王五 via mirror console API (zero restart!)
+            # -> immediately generates simulated reply for 王五's unanswered incoming message!
             added = client.post("/contacts/add", json={"name": "王五"}, headers=HEADERS)
             assert added.status_code == 200 and "王五" in added.json()["contacts"]
+            state_after = client.get("/mirror/state").json()
+            assert any(m["simReply"] and "19:00" in m["text"] for m in state_after["items"][0]["messages"])
 
-            # First frame after adding 王五 establishes baseline, next real message triggers simulated reply!
-            bridge.process_frame(make_frame("王五", "旧消息", "营业时间是什么？"))
+            # Repeating the same real frame does NOT duplicate the simulated reply
+            assert bridge.process_frame(make_frame("王五", "旧消息", "营业时间是什么？"))["status"] == "idle"
+            assert sum(1 for m in client.get("/mirror/state").json()["items"][0]["messages"] if m["simReply"]) == 1
+
+            # Next new real message triggers another simulated reply cleanly
             d = bridge.process_frame(make_frame("王五", "旧消息", "营业时间是什么？", "你们几点关门？"))
             assert d["status"] == "draft" and "19:00" in d["reply"]
 

@@ -67,7 +67,8 @@ async function mutateWhitelist(action,name){
    renderSenderSelect();
    if(connected)await invoke({op:'whitelist',contacts:whitelistContacts}).catch(()=>{});
    log('白名单',(action==='add'?'已即时加入「':'已即时移出「')+name+'」（无需重启）');
-   if(action==='add'&&$('#auto').checked)tick(true);
+   if(mode?.mirror){await pollMirror();}
+   else if(action==='add'&&$('#auto').checked){tick(true);}
  }catch(err){log('异常',err.message,'red');}
 }
 sender.onchange=renderWlControls;

@@ -68,6 +68,9 @@ class MirrorBridge:
         self._chats: dict[str, dict] = {}
         self._real_tail: dict[str, list] = {}
         self._events: list[dict] = []
+        self._force_refresh = False
+        self._logged_chats: set[str] = set()
+        self._last_whitelist: frozenset[str] = self.agent.cfg.contacts
 
     def set_rows(self, rows: list[dict]) -> None:
         with self._lock:
@@ -92,6 +95,100 @@ class MirrorBridge:
         latest = self.whitelist.current()
         if latest != self.agent.cfg.contacts:
             self.agent.cfg = replace(self.agent.cfg, contacts=latest)
+            self._last_whitelist = latest
+            self._force_refresh = True
+            self._push_event_locked(
+                "白名单",
+                "已热更新：" + ("、".join(sorted(latest)) if latest else "（空）"),
+            )
+
+    def reply_current_tail(self, chat_name: str) -> dict | None:
+        """Immediately answer the latest unanswered incoming tail in the simulator (mirror-only, zero risk)."""
+        with self._lock:
+            self._sync_whitelist_locked()
+            if chat_name not in self.agent.cfg.contacts:
+                return None
+            entry = self._chats.get(chat_name)
+            if not entry or entry.get("group") or not entry.get("messages"):
+                return None
+            # Collect consecutive incoming messages from the other person at the end of the chat
+            parts: list[str] = []
+            for m in reversed(entry["messages"]):
+                if m.get("self"):
+                    break
+                if m.get("kind", "text") != "text":
+                    return None
+                parts.append(m["text"])
+            if not parts:
+                return None
+            text = "\n".join(reversed(parts))
+            # Sync Monitor baseline so the next identical real screenshot will not duplicate this reply
+            if chat_name in self._real_tail:
+                self.monitor.previous[chat_name] = list(self._real_tail[chat_name])
+
+        from .engine import Event
+        import hashlib
+
+        event_id = "mirror-approve-" + hashlib.sha256(f"{chat_name}:{text}".encode()).hexdigest()[:24]
+        try:
+            decision = self.agent.handle(Event(event_id, chat_name, text), demo=True)
+        except ModelError as exc:
+            with self._lock:
+                self._push_event_locked("模型异常", str(exc), tone="red")
+                self.version += 1
+            return {"status": "error", "intent": str(exc)}
+
+        dec_dict = asdict(decision)
+        with self._lock:
+            self._record_decision_locked(chat_name, text, decision, dec_dict)
+            self.version += 1
+        return dec_dict
+
+    def _record_decision_locked(self, chat_name: str, incoming_preview: str, decision, dec_dict: dict) -> None:
+        if decision.query:
+            src_text = "、".join(decision.sources) if decision.sources else (
+                {"missing": "资料不足，待确认", "clarify": "指代不明，先追问", "chat": "非知识库对话"}.get(
+                    decision.mode, "未引用"
+                )
+            )
+            self._push_event_locked(
+                "检索",
+                f"{chat_name} · 改写「{decision.query[:40]}」· 依据：{src_text}"
+                + (f" · {decision.calls}次/{decision.tokens}tok" if decision.calls else ""),
+            )
+        if decision.status in ("draft", "demo") and decision.reply and chat_name in self._chats:
+            chat_entry = self._chats[chat_name]
+            now_hm = time.strftime("%H:%M")
+            chat_entry["messages"].append(
+                {
+                    "self": True,
+                    "text": decision.reply,
+                    "kind": "text",
+                    "sender": "",
+                    "simReply": True,
+                    "time": now_hm,
+                }
+            )
+            chat_entry["preview"] = "[模拟回复] " + decision.reply
+            chat_entry["time"] = now_hm
+            row = self.memory.db.execute(
+                "SELECT event FROM turns WHERE chat=? ORDER BY id DESC LIMIT 1", (chat_name,)
+            ).fetchone()
+            if row:
+                self.memory.status(chat_name, row[0], "confirmed")
+            self._push_event_locked(
+                "模拟回复",
+                f"{chat_name} · {decision.intent} · {decision.reply}",
+                reply=decision.reply,
+                decision=dec_dict,
+            )
+        elif decision.status in ("blocked", "review"):
+            self._push_event_locked(
+                "拦截" if decision.status == "blocked" else "转人工",
+                f"{chat_name} · {decision.intent}",
+                tone="amber",
+                decision=dec_dict,
+            )
 
     def _push_event_locked(self, label: str, text: str, *, tone: str = "", reply: str = "", decision: dict | None = None):
         entry = {
@@ -187,6 +284,29 @@ class MirrorBridge:
             if not group and name not in allowed and unread > 0:
                 self.whitelist.note_candidate(name, row.last_message_preview or f"{unread} 条未读")
 
+        # Fallback: also mirror sidebar rows recognized by the Vision API when local layout missed them
+        api_list = (frame.debug_info or {}).get("api_chat_list") or []
+        for item in api_list[:30]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("nickname") or "").strip()
+            if not name or name in self._chats:
+                continue
+            unread_str = str(item.get("unread_count") or "")
+            unread = int(unread_str) if unread_str.isdecimal() and 0 < int(unread_str) <= 99 else 0
+            group = _is_group_chat_name(name)
+            preview = str(item.get("last_message") or item.get("preview") or "")
+            self._chats[name] = {
+                "name": name,
+                "group": group,
+                "unread": 0 if name == frame.chat_name else unread,
+                "time": str(item.get("timestamp") or now_hm),
+                "preview": preview,
+                "messages": [],
+            }
+            if not group and name not in allowed and unread > 0:
+                self.whitelist.note_candidate(name, preview or f"{unread} 条未读")
+
         if frame.chat_name and not frame.is_group and frame.chat_name not in allowed:
             preview = frame.messages[-1].text if frame.messages else ""
             try:
@@ -210,47 +330,24 @@ class MirrorBridge:
             self.status_text = f"真机已连接 · 当前会话：{frame.chat_name or '未知'}"
             self._merge_sidebar_locked(frame)
             if frame.chat_name:
+                first_seen = frame.chat_name not in self._logged_chats
                 self.active_chat = frame.chat_name
                 self._merge_real_messages_locked(frame.chat_name, frame)
+                if first_seen:
+                    self._logged_chats.add(frame.chat_name)
+                    in_wl = frame.chat_name in self.agent.cfg.contacts
+                    self._push_event_locked(
+                        "真机同步",
+                        f"已读取会话「{frame.chat_name}」（{len(frame.messages)} 条消息）· "
+                        + ("在白名单内，等待对方下一条新消息自动回复" if in_wl else "未在白名单，可一键放行"),
+                    )
 
             # Run Monitor strictly read-only to decide whether a new incoming message warrants an AI reply
             decision = self.monitor.step(frame)
             dec_dict = asdict(decision)
-            if decision.status == "draft" and decision.reply and frame.chat_name:
-                # Confirm the simulated reply in mirror.db so multi-turn follow-ups preserve full context!
-                chat_entry = self._chats[frame.chat_name]
-                now_hm = time.strftime("%H:%M")
-                chat_entry["messages"].append(
-                    {
-                        "self": True,
-                        "text": decision.reply,
-                        "kind": "text",
-                        "sender": "",
-                        "simReply": True,
-                        "time": now_hm,
-                    }
-                )
-                chat_entry["preview"] = "[模拟回复] " + decision.reply
-                chat_entry["time"] = now_hm
-                # Mark latest mirror turn confirmed so next follow-up knows what was answered in simulator
-                row = self.memory.db.execute(
-                    "SELECT event FROM turns WHERE chat=? ORDER BY id DESC LIMIT 1", (frame.chat_name,)
-                ).fetchone()
-                if row:
-                    self.memory.status(frame.chat_name, row[0], "confirmed")
-                self._push_event_locked(
-                    "模拟回复",
-                    f"{frame.chat_name} · {decision.intent} · {decision.reply}",
-                    reply=decision.reply,
-                    decision=dec_dict,
-                )
-            elif decision.status in ("blocked", "review"):
-                self._push_event_locked(
-                    "拦截" if decision.status == "blocked" else "转人工",
-                    f"{frame.chat_name} · {decision.intent}",
-                    tone="amber",
-                    decision=dec_dict,
-                )
+            if decision.status in ("draft", "demo", "blocked", "review") and frame.chat_name:
+                incoming = frame.messages[-1].text if frame.messages else ""
+                self._record_decision_locked(frame.chat_name, incoming, decision, dec_dict)
 
             self.version += 1
             return dec_dict
@@ -374,7 +471,10 @@ class MirrorBridge:
                         failures += 1
                     finally:
                         if hasattr(reader, "always_use_api"):
-                            reader.always_use_api = failures > 0
+                            with self._lock:
+                                force = self._force_refresh
+                                self._force_refresh = False
+                            reader.always_use_api = failures > 0 or force
                         for image in Path(scratch).glob("wechat_capture_*.png"):
                             if image != getattr(reader, "_last_screenshot", None):
                                 image.unlink(missing_ok=True)
