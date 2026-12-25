@@ -6,6 +6,7 @@
 """
 
 import logging
+import os
 import subprocess  # nosec B404
 from abc import ABC, abstractmethod
 
@@ -208,11 +209,20 @@ class MacOSSystemAutomation(SystemAutomation):
         except Exception as e:
             return -1, "", str(e)
 
+    @staticmethod
+    def _utf8_env() -> dict[str, str]:
+        env = dict(os.environ)
+        env.pop("LC_ALL", None)
+        env["LANG"] = "en_US.UTF-8"
+        env["LC_CTYPE"] = "UTF-8"
+        return env
+
     def set_clipboard_text(self, text: str) -> bool:
         try:
             subprocess.run(  # nosec
                 ["pbcopy"],
                 input=text.encode("utf-8"),
+                env=self._utf8_env(),
                 timeout=2,
                 capture_output=True,
             )
@@ -225,6 +235,7 @@ class MacOSSystemAutomation(SystemAutomation):
         try:
             r = subprocess.run(  # nosec
                 ["pbpaste"],
+                env=self._utf8_env(),
                 timeout=2,
                 capture_output=True,
             )
