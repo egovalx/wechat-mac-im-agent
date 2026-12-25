@@ -82,8 +82,9 @@ def main():
         from src.agent.mirror import MirrorBridge
 
         cfg = Settings.load(demo=False)
-        if not check(cfg, control=False, allow_empty_contacts=True):
-            raise ValueError("真机镜像需要屏幕录制权限与 DASHSCOPE_API_KEY（以及云端模式下的回复模型密钥）。未读取微信。")
+        check(cfg, control=False, allow_empty_contacts=True)
+        if not os.getenv("DASHSCOPE_API_KEY"):
+            raise ValueError("真机镜像需要配置 DASHSCOPE_API_KEY 用于只读识别微信截图。请在 .env 配置后重试。")
         model = LanguageModel(cfg) if args.llm else None
         bridge = MirrorBridge(cfg, whitelist=live_whitelist(cfg), model=model)
         print(

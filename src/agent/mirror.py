@@ -299,10 +299,27 @@ class MirrorBridge:
         return reader
 
     def _run_loop(self) -> None:
+        import Quartz
         from wechat_reader.capture_lease import CaptureBusy, CaptureLease
 
         logging.disable(logging.WARNING)
         logging.getLogger("wechat_reader").setLevel(logging.CRITICAL)
+        if self._reader_factory is None and not Quartz.CGPreflightScreenCaptureAccess():
+            Quartz.CGRequestScreenCaptureAccess()
+            with self._lock:
+                self.last_error = "未授予「屏幕录制」权限：请在 系统设置 → 隐私与安全性 → 屏幕录制 勾选「终端」后重新启动"
+                self.status_text = self.last_error
+                self._push_event_locked("权限提示", self.last_error, tone="amber")
+                self.version += 1
+            while not self._stop.is_set() and not Quartz.CGPreflightScreenCaptureAccess():
+                self._stop.wait(3.0)
+            if self._stop.is_set():
+                return
+            with self._lock:
+                self.last_error = ""
+                self.status_text = "屏幕录制权限已就绪，正在读取真机微信…"
+                self.version += 1
+
         base = ROOT / "data" / "agent"
         base.mkdir(parents=True, exist_ok=True, mode=0o700)
         with tempfile.TemporaryDirectory(dir=base) as scratch:
