@@ -55,6 +55,11 @@ class PauseRequest(BaseModel):
     paused: bool
 
 
+class SendModeRequest(BaseModel):
+    enabled: bool
+    allow_switch: bool | None = None
+
+
 class TabControls(SystemAutomation):
     """Interpret only the sender's three editing operations. Never execute scripts or use the OS clipboard."""
 
@@ -401,6 +406,20 @@ def simulator_app(*, llm=False, mirror=None):
         if mirror is None:
             raise HTTPException(404, "当前未开启真机镜像模式")
         mirror.open_screen_permission()
+        return {"ok": True}
+
+    @app.post("/mirror/send-mode")
+    def mirror_send_mode(req: SendModeRequest):
+        if mirror is None:
+            raise HTTPException(404, "当前未开启真机镜像模式")
+        res = mirror.set_live_send(req.enabled, allow_switch=req.allow_switch)
+        return {**mirror.state_snapshot(), **res}
+
+    @app.post("/mirror/open-accessibility")
+    def mirror_open_accessibility():
+        if mirror is None:
+            raise HTTPException(404, "当前未开启真机镜像模式")
+        mirror.open_accessibility_permission()
         return {"ok": True}
 
     pairs: dict[tuple[str, str], WebSocket] = {}

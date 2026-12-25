@@ -35,9 +35,20 @@
       <div class="mirror-top">
         <span id="mirrorStatus">等待读取真机微信窗口…</span>
         <div class="mirror-btns">
-          <button id="mirrorPermBtn" type="button" class="primary" hidden>前往开启权限 ↗</button>
+          <button id="mirrorPermBtn" type="button" class="primary" hidden>开启屏幕录制 ↗</button>
+          <button id="mirrorAccBtn" type="button" class="primary" hidden>开启辅助功能 ↗</button>
           <button id="mirrorPause" type="button">暂停同步</button>
         </div>
+      </div>
+      <div class="mirror-mode-row">
+        <div class="mode-seg" role="group" aria-label="回复模式切换">
+          <button id="modeMirrorBtn" type="button" class="selected">安全镜像（仅模拟机）</button>
+          <button id="modeLiveBtn" type="button">真机自动回复</button>
+        </div>
+        <label id="mirrorSwitchWrap" class="mirror-switch-opt" hidden>
+          <input type="checkbox" id="mirrorSwitchCheck">
+          <span>自动切换白名单未读</span>
+        </label>
       </div>
       <form id="mirrorAddWl" class="mirror-wl-form">
         <input id="mirrorWlInput" type="text" placeholder="输入真机私聊完整备注名，随时加入白名单…" maxlength="64">
@@ -140,6 +151,22 @@
       <button id="kbExport" type="button"><i data-icon="download"></i>导出 knowledge.json</button>
       <button id="kbResetBtn" type="button"><i data-icon="refresh"></i>恢复默认示例库</button>
     </div>
+  </div>
+</dialog>
+<dialog id="liveConfirmDialog" class="live-confirm-modal">
+  <div class="line">
+    <h2>开启「真机自动回复」模式？</h2>
+    <button id="closeLiveConfirm" type="button" title="关闭"><i data-icon="close"></i></button>
+  </div>
+  <p class="live-confirm-lead">开启后无需修改 .env 或重启，白名单内私聊的新消息将直接发送到你的真机微信：</p>
+  <ul class="live-confirm-list">
+    <li>仅对<strong>白名单内的私聊</strong>生效，群聊、陌生人、垃圾消息、验证码与附件一律拦截；</li>
+    <li>每次发送前自动二次截图复核、校验微信前台与私聊标题，输入框有手写草稿时立即停手；</li>
+    <li>随时可点击「安全镜像（仅模拟机）」立即停发并切回零风控模拟；下次重启也会默认回到安全镜像。</li>
+  </ul>
+  <div class="live-confirm-foot">
+    <button id="cancelLiveConfirm" type="button">保持安全镜像</button>
+    <button id="confirmLiveSend" type="button" class="danger-btn">确认开启真机自动回复</button>
   </div>
 </dialog>
 </body>

@@ -85,7 +85,7 @@ function log(label,text,cl=''){
  eventsBox.prepend(row);if(eventsBox.children.length>50)eventsBox.lastChild.remove();
 }
 const kbHeaders={'Content-Type':'application/json','X-Sim-Control':'1'};
-let mode,knowledgeSelected=false,mirrorVersion=-1,mirrorPaused=false;
+let mode,knowledgeSelected=false,mirrorVersion=-1,mirrorPaused=false,mirrorLiveSend=false,mirrorLiveSwitch=false;
 function connection(offline=false,suite=false){
  const qs=[];
  if(offline)qs.push('offline=1');
@@ -631,18 +631,50 @@ $('#viewKb').onclick=async()=>{
   switchKbModalTab(false);
   $('#kbDialog').showModal();
 };
-async function pollMirror(){
+function applyMirrorModeUI(snap){
+  mirrorLiveSend=Boolean(snap.live_send);
+  mirrorLiveSwitch=Boolean(snap.live_switch);
+  $('#mirrorBar').classList.toggle('live-armed',mirrorLiveSend);
+  $('#modeMirrorBtn').classList.toggle('selected',!mirrorLiveSend);
+  $('#modeLiveBtn').classList.toggle('selected',mirrorLiveSend);
+  $('#mirrorSwitchWrap').hidden=!mirrorLiveSend;
+  $('#mirrorSwitchCheck').checked=mirrorLiveSwitch;
+  $('#mirrorAccBtn').hidden=!snap.accessibility_missing;
+  const pill=$('#isolationPill');
+  pill.classList.toggle('live-armed',mirrorLiveSend);
+  if(mirrorLiveSend){
+    pill.innerHTML=icon('shield')+'真机自动回复已开启 · 仅白名单私聊';
+    $('#warning').textContent='真机自动回复已开启：白名单内私聊新消息经二次复核后将直接发送到真机微信。随时点击上方「安全镜像（仅模拟机）」立即停发。';
+  }else{
+    pill.innerHTML=icon('shield')+'真机只读镜像 · 回复仅落在模拟机（零风控）';
+    $('#warning').textContent='真机镜像模式仅做只读截图识别，绝不点击或发送真机微信；所有自动回复只出现在左侧模拟微信窗口。如需真机发送，可直接在下方切换到「真机自动回复」。';
+  }
+}
+async function setMirrorSendMode(enabled,allowSwitch){
+  try{
+    const payload={enabled};
+    if(allowSwitch!==undefined)payload.allow_switch=allowSwitch;
+    const res=await kbApi('/mirror/send-mode',payload);
+    applyMirrorModeUI(res);
+    await pollMirror(true);
+    if(enabled&&!res.ok&&res.detail){
+      $('#mirrorStatus').textContent=res.detail;
+    }
+  }catch(err){log('异常',err.message,'red');}
+}
+async function pollMirror(forceSync=false){
   if(!mode?.mirror)return;
   try{
     const snap=await kbApi('/mirror/state');
     mirrorPaused=Boolean(snap.paused);
-    $('#mirrorStatus').textContent=snap.error||snap.status||'真机只读镜像运行中';
+    $('#mirrorStatus').textContent=snap.error||snap.status||(snap.live_send?'真机自动回复运行中':'真机只读镜像运行中');
     $('#mirrorPermBtn').hidden=!snap.permission_missing;
     $('#mirrorPause').textContent=mirrorPaused?'恢复同步':'暂停同步';
+    applyMirrorModeUI(snap);
     whitelistContacts=snap.contacts||[];
     whitelistCandidates=snap.candidates||[];
     renderWlControls();
-    if(snap.version!==mirrorVersion){
+    if(forceSync||snap.version!==mirrorVersion){
       mirrorVersion=snap.version;
       if(connected)await invoke({op:'mirror_sync',state:snap}).catch(()=>{});
       if(Array.isArray(snap.events)&&snap.events.length){
@@ -668,6 +700,23 @@ $('#mirrorPermBtn').onclick=async()=>{
     await kbApi('/mirror/open-permission',{});
     log('权限','已打开系统「屏幕录制」设置，勾选终端后重开即可生效');
   }catch(err){log('异常',err.message,'red');}
+};
+$('#mirrorAccBtn').onclick=async()=>{
+  try{
+    await kbApi('/mirror/open-accessibility',{});
+    log('权限','已打开系统「辅助功能」设置，勾选终端后再点击「真机自动回复」即可开启');
+  }catch(err){log('异常',err.message,'red');}
+};
+$('#modeMirrorBtn').onclick=()=>{if(mirrorLiveSend)setMirrorSendMode(false);};
+$('#modeLiveBtn').onclick=()=>{if(!mirrorLiveSend)$('#liveConfirmDialog').showModal();};
+$('#closeLiveConfirm').onclick=()=>$('#liveConfirmDialog').close();
+$('#cancelLiveConfirm').onclick=()=>$('#liveConfirmDialog').close();
+$('#confirmLiveSend').onclick=async()=>{
+  $('#liveConfirmDialog').close();
+  await setMirrorSendMode(true,false);
+};
+$('#mirrorSwitchCheck').onchange=()=>{
+  if(mirrorLiveSend)setMirrorSendMode(true,$('#mirrorSwitchCheck').checked);
 };
 $('#mirrorAddWl').onsubmit=async e=>{
   e.preventDefault();

@@ -566,14 +566,32 @@ dialog.kb-modal:not([open]){display:none}
   margin:10px 16px 0;padding:10px 12px;border-radius:9px;background:#edf7f2;border:1px solid #cce6d8;
   display:flex;flex-direction:column;gap:8px;font-size:12.5px;color:#12593e;
 }
+.mirror-bar.live-armed{background:#fff6ea;border-color:#f0cfa3;color:#8a4f12}
+.isolation.live-armed{background:#fff1de;color:#a0510b;border-color:#f0c690}
 .mirror-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .mirror-btns{display:flex;align-items:center;gap:6px;flex:none}
 #mirrorStatus{font-weight:550;min-width:0;flex:1;line-height:1.45}
-#mirrorPause,#mirrorPermBtn{height:28px;padding:0 10px;border-radius:6px;font-size:12px}
+#mirrorPause,#mirrorPermBtn,#mirrorAccBtn{height:28px;padding:0 10px;border-radius:6px;font-size:12px}
 #mirrorPause{border:1px solid #bad8c9;background:#fff;color:#12593e}
+.mirror-bar.live-armed #mirrorPause{border-color:#e5c396;color:#8a4f12}
+.mirror-mode-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.mode-seg{display:inline-flex;background:#dceee5;padding:3px;border-radius:7px;gap:3px}
+.mirror-bar.live-armed .mode-seg{background:#f3dfc2}
+.mode-seg button{height:27px;padding:0 10px;border-radius:5px;font-size:12px;font-weight:500;color:#3d5d50;background:transparent}
+.mode-seg button.selected{background:#fff;color:#068657;box-shadow:0 1px 3px #0c261d1c}
+.mode-seg #modeLiveBtn.selected{background:#c95b16;color:#fff;box-shadow:0 1px 4px #8a350036}
+.mirror-switch-opt{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#7a440d;cursor:pointer}
+.mirror-switch-opt input{accent-color:#c95b16;width:14px;height:14px;cursor:pointer}
 .mirror-wl-form{display:flex;gap:6px}
 .mirror-wl-form input{flex:1;height:32px;border:1px solid #c8dfd4;border-radius:6px;padding:0 10px;background:#fff;font-size:12.5px;color:#1c2724}
 .mirror-wl-form button{height:32px;padding:0 12px;font-size:12px}
+dialog.live-confirm-modal{width:min(460px,92vw)}
+.live-confirm-lead{margin:10px 0 8px;font-size:13px;color:#2c3b35;line-height:1.6}
+.live-confirm-list{margin:0 0 16px;padding-left:18px;font-size:12.5px;color:#4a5c55;line-height:1.7}
+.live-confirm-foot{display:flex;justify-content:flex-end;gap:8px}
+.live-confirm-foot button{height:34px;padding:0 14px;border-radius:7px;font-size:13px;border:1px solid #d5e0db;background:#fff;color:#273530}
+.live-confirm-foot .danger-btn{border:none;background:#c95b16;color:#fff;font-weight:550}
+.live-confirm-foot .danger-btn:hover{background:#b04d10}
 .log-copy{margin-left:auto;padding:2px 7px;border-radius:5px;background:#edf6f1;color:#068657;font-size:11.5px;flex:none}
 .log-copy:hover{background:#d4efe0}
 .control .tabs button{flex:1;width:auto;padding:0 4px}

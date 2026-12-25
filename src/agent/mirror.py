@@ -40,6 +40,10 @@ class MirrorBridge:
         memory: Memory | None = None,
         reader_factory: Callable[[], object] | None = None,
         rows: list[dict] | None = None,
+        sender_factory: Callable[[], object] | None = None,
+        refresh_factory: Callable[[], Callable] | None = None,
+        switch_factory: Callable[[], Callable] | None = None,
+        accessibility_check: Callable[[], bool] | None = None,
     ):
         self.cfg = replace(cfg, allow_send=False, contacts=whitelist.current())
         self.whitelist = whitelist
@@ -51,19 +55,27 @@ class MirrorBridge:
         elif not self.agent.rows:
             # Fall back to demo KB if user has not configured AGENT_KNOWLEDGE yet
             self.agent.rows = load_knowledge(ROOT / "config" / "agent_demo.json")
-        # Strictly read-only Monitor: sender=None, switch=None
+        # Always boot in safe read-only mode; live sending requires explicit in-UI opt-in.
         self.monitor = Monitor(self.agent, sender=None, refresh=None, switch=None)
         self._reader_factory = reader_factory
+        self._sender_factory = sender_factory
+        self._refresh_factory = refresh_factory
+        self._switch_factory = switch_factory
+        self._accessibility_check = accessibility_check
+        self._reader = None
         self._lock = threading.Lock()
         self._agent_lock = threading.Lock()
         self._stop = threading.Event()
         self._paused = False
+        self._live_send = False
+        self._live_switch = False
         self._thread: threading.Thread | None = None
 
         self.version = 0
         self.status_text = "等待读取真机微信窗口…"
         self.last_error = ""
         self.permission_missing = False
+        self.accessibility_missing = False
         self.active_chat = ""
         # Ordered chat state mirrored to simulator: name -> dict
         self._chats: dict[str, dict] = {}
@@ -80,8 +92,124 @@ class MirrorBridge:
     def set_paused(self, paused: bool) -> None:
         with self._lock:
             self._paused = bool(paused)
-            self.status_text = "已暂停真机镜像" if self._paused else "真机只读镜像运行中"
+            if self._paused:
+                self.status_text = "已暂停真机镜像"
+            else:
+                self.status_text = "真机自动回复运行中" if self._live_send else "真机只读镜像运行中"
             self.version += 1
+
+    def _has_accessibility(self) -> bool:
+        if self._accessibility_check is not None:
+            return bool(self._accessibility_check())
+        import ctypes
+
+        access = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        access.AXIsProcessTrusted.restype = ctypes.c_bool
+        return bool(access.AXIsProcessTrusted())
+
+    @staticmethod
+    def open_accessibility_permission() -> bool:
+        import subprocess
+
+        subprocess.Popen(
+            ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return True
+
+    def _default_refresh(self):
+        if self._reader is None:
+            return None
+        prev = getattr(self._reader, "always_use_api", False)
+        self._reader.always_use_api = True
+        try:
+            return self._reader.perceive()
+        finally:
+            self._reader.always_use_api = prev
+
+    def set_live_send(self, enabled: bool, *, allow_switch: bool | None = None) -> dict:
+        """Toggle between zero-risk mirror simulation and live WeChat sending without editing .env or restarting."""
+        with self._agent_lock, self._lock:
+            if not enabled:
+                was_live = self._live_send
+                self._live_send = False
+                self._live_switch = False
+                self.accessibility_missing = False
+                self.agent.cfg = replace(self.agent.cfg, allow_send=False)
+                self.monitor.sender = None
+                self.monitor.refresh = None
+                self.monitor.switch = None
+                self.monitor.pending.clear()
+                self.monitor.badges = None
+                self.monitor.selected = None
+                if was_live:
+                    self._push_event_locked("模式切换", "已切回「安全镜像模式」· 回复仅落在模拟微信，不再操作真机")
+                self.version += 1
+                return {"ok": True, "live_send": False, "live_switch": False, "accessibility_missing": False}
+
+            if not self._has_accessibility():
+                self.accessibility_missing = True
+                self._live_send = False
+                detail = "未授予「辅助功能」权限：请点击右侧按钮前往系统设置勾选「终端」后重试"
+                self._push_event_locked("权限提示", detail, tone="amber")
+                self.version += 1
+                return {
+                    "ok": False,
+                    "live_send": False,
+                    "live_switch": False,
+                    "accessibility_missing": True,
+                    "detail": detail,
+                }
+
+            self.accessibility_missing = False
+            was_live = self._live_send
+            want_switch = self._live_switch if allow_switch is None else bool(allow_switch)
+            controls = None
+            if self._sender_factory is not None:
+                sender = self._sender_factory()
+            else:
+                from .desktop import DesktopControls
+                from .sender import PrivateSender
+
+                controls = DesktopControls()
+                sender = PrivateSender(automation=controls)
+            refresh = self._refresh_factory() if self._refresh_factory is not None else self._default_refresh
+            switch_fn = None
+            if want_switch:
+                if self._switch_factory is not None:
+                    switch_fn = self._switch_factory()
+                else:
+                    from src.action.chat_list_clicker import ChatListClicker
+                    from .desktop import DesktopControls
+
+                    ctrl = controls or DesktopControls()
+                    switch_fn = lambda frame, row: ChatListClicker(
+                        frame.window_rect, frame.scale_factor, automation=ctrl
+                    ).click_item(row)
+
+            self._live_send = True
+            self._live_switch = want_switch
+            self.agent.cfg = replace(self.agent.cfg, allow_send=True)
+            self.monitor.sender = sender
+            self.monitor.refresh = refresh
+            self.monitor.switch = switch_fn
+            if not want_switch:
+                self.monitor.badges = None
+                self.monitor.selected = None
+            if not was_live:
+                self._push_event_locked(
+                    "模式切换",
+                    "已开启「真机自动回复」· 白名单私聊新消息将经二次复核后直接发往真机微信",
+                    tone="amber",
+                )
+            elif allow_switch is not None:
+                self._push_event_locked(
+                    "模式切换",
+                    "已开启白名单未读自动切换" if want_switch else "已关闭白名单未读自动切换（仅回复当前打开的会话）",
+                )
+            self.version += 1
+            return {"ok": True, "live_send": True, "live_switch": self._live_switch, "accessibility_missing": False}
 
     def clear_mirror(self) -> None:
         with self._agent_lock, self._lock:
@@ -177,6 +305,13 @@ class MirrorBridge:
                 # Sync Monitor baseline so the next identical real screenshot will not duplicate this reply
                 if chat_name in self._real_tail:
                     self.monitor.previous[chat_name] = list(self._real_tail[chat_name])
+                if self._live_send:
+                    self._push_event_locked(
+                        "白名单",
+                        f"「{chat_name}」已加入白名单（真机模式将从对方下一条新消息起自动回复）",
+                    )
+                    self.version += 1
+                    return None
 
             from .engine import Event
             import hashlib
@@ -232,6 +367,31 @@ class MirrorBridge:
                 "模拟回复",
                 f"{chat_name} · {decision.intent} · {decision.reply}",
                 reply=decision.reply,
+                decision=dec_dict,
+            )
+        elif decision.status == "pending":
+            self._force_refresh = True
+            self._push_event_locked(
+                "真机已发",
+                f"{chat_name} · {decision.intent} · 已发往真机（待截图确认） · {decision.reply}",
+                reply=decision.reply,
+                decision=dec_dict,
+            )
+        elif decision.status == "confirmed":
+            self._push_event_locked(
+                "已确认",
+                f"{chat_name} · 已在真机微信确认发出",
+                decision=dec_dict,
+            )
+        elif decision.status == "switch":
+            self._force_refresh = True
+            self._push_event_locked("切换会话", decision.intent, decision=dec_dict)
+        elif decision.status in ("stale", "failed"):
+            self._force_refresh = True
+            self._push_event_locked(
+                "已取消" if decision.status == "stale" else "停止发送",
+                f"{chat_name} · {decision.intent}",
+                tone="amber",
                 decision=dec_dict,
             )
         elif decision.status in ("blocked", "review"):
@@ -424,13 +584,23 @@ class MirrorBridge:
                         )
                 self.version += 1
 
-            # Run Monitor strictly read-only without blocking /mirror/state polling during LLM calls
+            # Run Monitor (read-only in mirror mode; verified PrivateSender when user enables live send)
             decision = self.monitor.step(frame)
             dec_dict = asdict(decision)
-            if decision.status in ("draft", "demo", "blocked", "review") and frame.chat_name:
+            if decision.status in (
+                "draft",
+                "demo",
+                "blocked",
+                "review",
+                "pending",
+                "confirmed",
+                "stale",
+                "failed",
+                "switch",
+            ) and (frame.chat_name or decision.status == "switch"):
                 incoming = frame.messages[-1].text if frame.messages else ""
                 with self._lock:
-                    self._record_decision_locked(frame.chat_name, incoming, decision, dec_dict)
+                    self._record_decision_locked(frame.chat_name or "", incoming, decision, dec_dict)
                     self.version += 1
             return dec_dict
 
@@ -447,9 +617,12 @@ class MirrorBridge:
             return {
                 "version": self.version,
                 "paused": self._paused,
+                "live_send": self._live_send,
+                "live_switch": self._live_switch,
                 "status": self.status_text,
                 "error": self.last_error,
                 "permission_missing": self.permission_missing,
+                "accessibility_missing": self.accessibility_missing,
                 "active": self.active_chat,
                 "items": ordered,
                 "events": list(self._events[:40]),
@@ -518,6 +691,7 @@ class MirrorBridge:
             tempfile.tempdir = scratch
             try:
                 reader = self._reader_factory() if self._reader_factory else self._default_reader()
+                self._reader = reader
                 failures = 0
                 while not self._stop.is_set():
                     if self._paused:

@@ -206,4 +206,79 @@ def test_mirror_preserves_simulated_replies_across_ocr_name_bubble_jitter_and_re
         bridge.stop()
 
 
+def test_mirror_in_ui_live_send_toggle_permission_send_confirm_and_disarm(tmp_path):
+    from unittest.mock import Mock
+
+    from src.models.base import ActionResult
+
+    cfg = Settings.load(demo=True, isolated=True)
+    wl = WhitelistStore(tmp_path / "whitelist.json", seed={"林晓"})
+    has_acc = [False]
+    sender = Mock()
+    sender.send.return_value = ActionResult(True)
+    recheck_frame = [None]
+    switch_cb = Mock(return_value=True)
+
+    bridge = MirrorBridge(
+        cfg,
+        whitelist=wl,
+        memory=Memory(":memory:"),
+        sender_factory=lambda: sender,
+        refresh_factory=lambda: (lambda: recheck_frame[0]),
+        switch_factory=lambda: switch_cb,
+        accessibility_check=lambda: has_acc[0],
+    )
+    try:
+        with TestClient(simulator_app(mirror=bridge), base_url=HOST) as client:
+            # Boots in safe read-only mirror mode by default
+            st0 = client.get("/mirror/state").json()
+            assert st0["live_send"] is False and st0["accessibility_missing"] is False
+
+            # CSRF protected
+            assert client.post("/mirror/send-mode", json={"enabled": True}).status_code == 403
+
+            # Refuses to enable live send when macOS Accessibility permission is missing
+            denied = client.post("/mirror/send-mode", json={"enabled": True}, headers=HEADERS).json()
+            assert denied["ok"] is False and denied["live_send"] is False and denied["accessibility_missing"] is True
+            assert bridge.monitor.sender is None
+
+            # Grant Accessibility permission -> enables live send without editing .env or restarting!
+            has_acc[0] = True
+            armed = client.post(
+                "/mirror/send-mode", json={"enabled": True, "allow_switch": True}, headers=HEADERS
+            ).json()
+            assert armed["ok"] is True and armed["live_send"] is True and armed["live_switch"] is True
+            assert bridge.monitor.sender is sender and bridge.monitor.switch is switch_cb
+
+            # Baseline frame then incoming question -> sends via PrivateSender after recheck!
+            assert bridge.process_frame(make_frame("林晓", "旧消息"))["status"] == "idle"
+            incoming = make_frame("林晓", "旧消息", "周六手捏陶多少钱？")
+            recheck_frame[0] = incoming
+            d_send = bridge.process_frame(incoming)
+            assert d_send["status"] == "pending" and "168" in d_send["reply"]
+            sender.send.assert_called_once()
+            # No fake simReply bubble duplicated when live-sent; event log records 真机已发
+            st_pending = client.get("/mirror/state").json()
+            assert not any(m["simReply"] for m in st_pending["items"][0]["messages"])
+            assert any(ev["label"] == "真机已发" for ev in st_pending["events"])
+
+            # Next frame sees the real sent bubble -> confirmed!
+            d_conf = bridge.process_frame(make_frame("林晓", "旧消息", "周六手捏陶多少钱？", ">" + d_send["reply"]))
+            assert d_conf["status"] == "confirmed"
+
+            # 1-click disarm back to safe mirror mode -> sender cleared, next reply stays simulator-only
+            disarmed = client.post("/mirror/send-mode", json={"enabled": False}, headers=HEADERS).json()
+            assert disarmed["ok"] is True and disarmed["live_send"] is False and disarmed["live_switch"] is False
+            assert bridge.monitor.sender is None and bridge.monitor.switch is None
+            d_sim = bridge.process_frame(
+                make_frame("林晓", "旧消息", "周六手捏陶多少钱？", ">" + d_send["reply"], "营业时间是什么？")
+            )
+            assert d_sim["status"] == "draft" and "19:00" in d_sim["reply"]
+            assert sender.send.call_count == 1  # Never called again after disarming!
+            assert any(m["simReply"] for m in client.get("/mirror/state").json()["items"][0]["messages"])
+    finally:
+        bridge.stop()
+
+
+
 
