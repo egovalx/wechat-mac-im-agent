@@ -110,3 +110,20 @@ def test_mirror_endpoints_hot_whitelist_and_hot_knowledge(tmp_path):
             assert client.post("/mirror/clear", json={}, headers=HEADERS).json()["items"] == []
     finally:
         bridge.stop()
+
+
+def test_adaptive_divider_detection_across_resized_window_widths(tmp_path):
+    from PIL import Image
+
+    from src.agent.desktop import detect_divider_x
+
+    for width, height, divider in [(733, 640, 260), (1440, 900, 340), (2200, 1280, 620)]:
+        img = Image.new("RGB", (width, height), (255, 255, 255))
+        img.paste((242, 242, 242), (0, 0, divider, height))
+        img.paste((225, 225, 225), (divider, 0, divider + 1, height))
+        p = tmp_path / f"wechat_{width}x{height}.png"
+        img.save(p)
+        w, h, found = detect_divider_x(str(p))
+        assert (w, h) == (width, height)
+        assert found is not None and abs(found - divider) <= 2
+

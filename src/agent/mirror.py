@@ -292,17 +292,9 @@ class MirrorBridge:
         self.memory.db.close()
 
     def _default_reader(self):
-        from src.perception.bot_pipeline import BotPerceptionPipeline
+        from .desktop import build_adaptive_reader
 
-        from .desktop import VisionClient, profile
-
-        reader = BotPerceptionPipeline(profile(self.cfg.layout))
-        reader._api_client = VisionClient(self.cfg)
-        # Mac WeChat 4.x allows compact chat widths (~640-780pt), while login QR is ~280x380.
-        if hasattr(reader, "capture"):
-            reader.capture.min_effective_width = 620
-            reader.capture.min_effective_height = 500
-        return reader
+        return build_adaptive_reader(self.cfg)
 
     @staticmethod
     def open_screen_permission() -> bool:

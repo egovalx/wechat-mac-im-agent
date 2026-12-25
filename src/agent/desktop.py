@@ -18,9 +18,10 @@ from wechat_reader.capture_lease import CaptureBusy, CaptureLease
 from wechat_reader.perception.smart_pipeline import QWEN_SYSTEM_PROMPT, _QwenAPIClient
 
 from src.action.chat_list_clicker import ChatListClicker
+from src.action.chat_title import _title_area
 from src.action.system_automation import MacOSSystemAutomation
 from src.layout.profile import PROFILE_WECHAT_MAC_1760X1280
-from src.perception.bot_pipeline import BotPerceptionPipeline
+from src.perception.bot_pipeline import BotLayoutParser, BotPerceptionPipeline
 
 from .engine import Agent, LanguageModel, ModelError
 from .memory import Memory
@@ -28,6 +29,61 @@ from .monitor import Monitor
 from .sender import PrivateSender
 from .settings import ROOT
 from .whitelist import WhitelistStore
+
+
+def detect_divider_x(image_path: str) -> tuple[int, int, int | None]:
+    """Detect the real vertical split line between WeChat's chat list and chat pane on any window size."""
+    from PIL import Image
+
+    with Image.open(image_path) as raw:
+        width, height = raw.size
+        header_h = max(36, min(104, int(height * 0.075)))
+        header = raw.crop((0, 0, width, header_h)).convert("L")
+    area = _title_area(header)
+    if area is None:
+        return width, height, None
+    # _title_area crops (divider_x + 2, 0, int(width * 0.80), header_h)
+    divider_x = int(width * 0.80) - area.width - 2
+    if int(width * 0.16) <= divider_x <= int(width * 0.52):
+        return width, height, divider_x
+    return width, height, None
+
+
+class AdaptiveLayoutParser(BotLayoutParser):
+    """Auto-adapt sidebar boundary and header/input zones to arbitrary resized WeChat windows."""
+
+    def parse(self, elements, image_path: str):
+        base = self.profile
+        try:
+            width, height, divider_x = detect_divider_x(image_path)
+            if divider_x is not None and width > 0 and height > 0:
+                title_h = max(44, min(140, int(height * 0.068)))
+                input_h = max(110, min(320, int(height * 0.21)))
+                self.profile = replace(
+                    base,
+                    window_width=width,
+                    window_height=height,
+                    left_boundary=divider_x,
+                    chat_list_x_max=max(1, int(divider_x * 0.78)),
+                    title_y_max=title_h,
+                    input_y_min=max(title_h + 100, height - input_h),
+                )
+            return super().parse(elements, image_path)
+        finally:
+            self.profile = base
+
+
+def build_adaptive_reader(cfg) -> BotPerceptionPipeline:
+    """Create a perception pipeline that automatically adapts to any usable resized WeChat window."""
+    reader = BotPerceptionPipeline(profile(cfg.layout))
+    reader._api_client = VisionClient(cfg)
+    if not cfg.layout:
+        reader.layout = AdaptiveLayoutParser(reader.layout.profile)
+    if hasattr(reader, "capture"):
+        # Allow compact Mac WeChat 4.x windows down to 500x460 while still rejecting the ~280x380 login QR window.
+        reader.capture.min_effective_width = 500
+        reader.capture.min_effective_height = 460
+    return reader
 
 
 def profile(path):
@@ -186,11 +242,7 @@ def watch(cfg, *, send, switch, once, ui=False, ui_port=8769):
         tempfile.tempdir = scratch
         memory = Memory(base / ("live.db" if send else "preview.db"))
         try:
-            reader = BotPerceptionPipeline(profile(cfg.layout))
-            reader._api_client = VisionClient(cfg)
-            if hasattr(reader, "capture"):
-                reader.capture.min_effective_width = 620
-                reader.capture.min_effective_height = 500
+            reader = build_adaptive_reader(cfg)
             controls = DesktopControls()
 
             def refresh():
