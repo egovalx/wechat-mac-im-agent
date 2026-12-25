@@ -151,7 +151,7 @@ class MirrorBridge:
             if not self._has_accessibility():
                 self.accessibility_missing = True
                 self._live_send = False
-                detail = "未授予「辅助功能」权限：请点击右侧按钮前往系统设置勾选「终端」后重试"
+                detail = "未授予控制权限：请前往「隐私与安全性 → 系统与App保护覆盖（旧版称辅助功能）」允许「终端」后重试"
                 self._push_event_locked("权限提示", detail, tone="amber")
                 self.version += 1
                 return {

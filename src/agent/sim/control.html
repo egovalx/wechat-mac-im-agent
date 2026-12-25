@@ -36,7 +36,7 @@
         <span id="mirrorStatus">等待读取真机微信窗口…</span>
         <div class="mirror-btns">
           <button id="mirrorPermBtn" type="button" class="primary" hidden>开启屏幕录制 ↗</button>
-          <button id="mirrorAccBtn" type="button" class="primary" hidden>开启辅助功能 ↗</button>
+          <button id="mirrorAccBtn" type="button" class="primary" hidden>开启控制权限 ↗</button>
           <button id="mirrorPause" type="button">暂停同步</button>
         </div>
       </div>
@@ -51,9 +51,9 @@
         </label>
       </div>
       <div id="mirrorAccBanner" class="mirror-acc-banner" hidden>
-        <span>未能开启真机自动回复：需先在「系统设置 → 隐私与安全性 → 辅助功能」勾选「终端」，再重试（如刚勾选未生效，按 ⌘Q 重开即可）。</span>
+        <span>未能开启真机自动回复：需先在「系统设置 → 隐私与安全性 → 系统与App保护覆盖」（macOS 26 及以下叫「辅助功能」）中允许「终端」覆盖系统保护，再点击重试（如刚开启未生效，按 ⌘Q 重开即可）。</span>
         <div class="mirror-acc-actions">
-          <button id="mirrorAccOpen2" type="button" class="primary">前往开启辅助功能 ↗</button>
+          <button id="mirrorAccOpen2" type="button" class="primary">直达权限设置 ↗</button>
           <button id="mirrorAccRetry" type="button">重新检测并开启</button>
         </div>
       </div>
@@ -173,7 +173,7 @@
   </ul>
   <div id="liveConfirmError" class="live-confirm-err" hidden>
     <p id="liveConfirmErrText"></p>
-    <button id="liveConfirmOpenAcc" type="button" class="primary" hidden>前往系统设置开启「辅助功能」↗</button>
+    <button id="liveConfirmOpenAcc" type="button" class="primary" hidden>直达「系统与App保护覆盖 / 辅助功能」↗</button>
   </div>
   <div class="live-confirm-foot">
     <button id="cancelLiveConfirm" type="button">保持安全镜像</button>

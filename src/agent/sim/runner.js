@@ -655,7 +655,7 @@ function applyMirrorModeUI(snap){
 async function openAccessibilitySettings(){
   try{
     await kbApi('/mirror/open-accessibility',{});
-    log('权限','已打开系统「辅助功能」设置，勾选终端后再点击「重新检测并开启」即可');
+    log('权限','已打开系统「系统与App保护覆盖 / 辅助功能」设置，允许「终端」后再点击「重新检测并开启」即可');
   }catch(err){log('异常',err.message,'red');}
 }
 async function setMirrorSendMode(enabled,allowSwitch){
@@ -716,7 +716,7 @@ $('#liveConfirmOpenAcc').onclick=openAccessibilitySettings;
 $('#mirrorAccRetry').onclick=async()=>{
   const res=await setMirrorSendMode(true,false);
   if(!res.ok&&res.accessibility_missing){
-    $('#liveConfirmErrText').textContent='仍未检测到「辅助功能」权限：请确认在系统设置 → 隐私与安全性 → 辅助功能 中已勾选「终端」；若刚勾选完仍未生效，按 ⌘Q 退出后重开即可。';
+    $('#liveConfirmErrText').textContent='仍未检测到控制权限：请在「系统设置 → 隐私与安全性 → 系统与App保护覆盖」（旧版 macOS 叫「辅助功能」）中添加「终端」并允许「覆盖系统保护」；若刚设置完仍未生效，按 ⌘Q 退出后重开即可。';
     $('#liveConfirmOpenAcc').hidden=false;
     $('#liveConfirmError').hidden=false;
     $('#confirmLiveSend').textContent='我已开启，重新检测并启用';
@@ -743,7 +743,7 @@ $('#confirmLiveSend').onclick=async()=>{
       return;
     }
     $('#liveConfirmErrText').textContent=res.accessibility_missing
-      ?'尚未授予「辅助功能」权限，当前无法向真机微信发送消息。请点击下方按钮前往系统设置 → 隐私与安全性 → 辅助功能，勾选「终端」后再点击重新检测（若刚勾选仍未生效，按 ⌘Q 重开即可）。'
+      ?'尚未授予控制权限，当前无法向真机微信发送消息。请点下方按钮直达「隐私与安全性 → 系统与App保护覆盖」（旧版 macOS 叫「辅助功能」），添加「终端」并选择「允许系统与App保护覆盖」后再重试（如刚设置完未生效，按 ⌘Q 重开即可）。'
       :(res.detail||'开启真机自动回复失败，请检查权限与配置。');
     $('#liveConfirmOpenAcc').hidden=!res.accessibility_missing;
     $('#liveConfirmError').hidden=false;

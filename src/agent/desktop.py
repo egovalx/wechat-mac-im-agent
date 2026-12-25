@@ -125,7 +125,7 @@ def check(cfg, control=False, *, allow_empty_contacts=False):
         "DASHSCOPE_API_KEY": bool(os.getenv("DASHSCOPE_API_KEY")),
         "回复模型密钥": bool(cfg.key),
         "AGENT_CONTACTS 白名单（或热白名单）": has_contacts or allow_empty_contacts,
-        "辅助功能权限（发送或切换时需要）": access.AXIsProcessTrusted(),
+        "辅助功能 / 系统与App保护覆盖（发送或切换时需要）": access.AXIsProcessTrusted(),
     }
     print(f"macOS {platform.mac_ver()[0]} · 微信 {version} · 布局 {profile(cfg.layout).name}")
     for label, ok in checks.items():
