@@ -134,7 +134,9 @@ def test_adaptive_divider_detection_across_resized_window_widths(tmp_path):
         assert found is not None and abs(found - divider) <= 2
 
 
-def test_build_adaptive_reader_lowers_both_capture_and_pipeline_min_dimensions(monkeypatch):
+def test_build_adaptive_reader_lowers_both_capture_and_pipeline_min_dimensions(monkeypatch, tmp_path):
+    from PIL import Image
+
     from src.agent.desktop import build_adaptive_reader
 
     monkeypatch.setenv("DASHSCOPE_API_KEY", "synthetic")
@@ -142,6 +144,19 @@ def test_build_adaptive_reader_lowers_both_capture_and_pipeline_min_dimensions(m
     reader = build_adaptive_reader(cfg)
     assert reader.MIN_WINDOW_WIDTH == 500 and reader.MIN_WINDOW_HEIGHT == 460
     assert reader.capture.min_effective_width == 500 and reader.capture.min_effective_height == 460
+
+    # Light-mode #FFFFFF bubble on #F5F5F5 canvas (diff=10) must exceed pixel_diff_threshold even for tiny bubble
+    base = Image.new("RGB", (733, 640), (245, 245, 245))
+    with_bubble = base.copy()
+    with_bubble.paste((255, 255, 255), (290, 420, 340, 456))
+    with_caret = base.copy()
+    with_caret.paste((20, 20, 20), (300, 560, 302, 580))  # inside composer (y > 0.78)
+    p0, p1, p2 = tmp_path / "base.png", tmp_path / "bubble.png", tmp_path / "caret.png"
+    base.save(p0)
+    with_bubble.save(p1)
+    with_caret.save(p2)
+    assert reader._check_pixel_diff(str(p0), str(p1), reader.message_region) > reader.pixel_diff_threshold
+    assert reader._check_pixel_diff(str(p0), str(p2), reader.message_region) == 0.0
 
 
 def test_mirror_preserves_simulated_replies_across_ocr_name_bubble_jitter_and_rekey(tmp_path):

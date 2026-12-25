@@ -47,6 +47,7 @@ class MirrorBridge:
     ):
         self.cfg = replace(cfg, allow_send=False, contacts=whitelist.current())
         self.whitelist = whitelist
+        self._diag_log_enabled = memory is None
         self.memory = memory or Memory(ROOT / "data" / "agent" / "mirror.db")
         self.model = model
         self.agent = Agent(self.cfg, self.memory, model or offline)
@@ -403,8 +404,9 @@ class MirrorBridge:
             )
 
     def _push_event_locked(self, label: str, text: str, *, tone: str = "", reply: str = "", decision: dict | None = None):
+        ts = time.strftime("%H:%M:%S")
         entry = {
-            "time": time.strftime("%H:%M:%S"),
+            "time": ts,
             "label": label,
             "text": text,
             "tone": tone,
@@ -414,6 +416,22 @@ class MirrorBridge:
             entry["decision"] = decision
         self._events.insert(0, entry)
         del self._events[60:]
+        if getattr(self, "_diag_log_enabled", False):
+            self._append_diag_log(ts, label, text)
+
+    @staticmethod
+    def _append_diag_log(ts: str, label: str, text: str) -> None:
+        try:
+            log_path = ROOT / "data" / "agent" / "mirror.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            line = f"{time.strftime('%Y-%m-%d')} {ts} [{label}] {text.replace(chr(10), ' ')[:180]}\n"
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+            if log_path.stat().st_size > 64_000:
+                lines = log_path.read_text("utf-8", errors="ignore").splitlines()[-200:]
+                log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError:
+            pass
 
     @staticmethod
     def _to_ui_msg(m, is_group: bool, now_hm: str) -> dict:

@@ -239,5 +239,7 @@ class Monitor:
             decision.status = "pending" if result.success or result.unconfirmed else "failed"
             if decision.status == "failed":
                 del self.pending[chat]
+                if getattr(result, "error", ""):
+                    decision.intent = f"{decision.intent}（{str(result.error)[:100]}）"
         self.agent.memory.status(chat, event.id, decision.status)
         return decision

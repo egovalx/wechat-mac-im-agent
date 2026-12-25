@@ -73,9 +73,41 @@ class AdaptiveLayoutParser(BotLayoutParser):
             self.profile = base
 
 
+class AdaptivePerceptionPipeline(BotPerceptionPipeline):
+    """Perception pipeline tuned for arbitrary resized macOS WeChat 4.x windows (light & dark)."""
+
+    MIN_WINDOW_WIDTH = 500
+    MIN_WINDOW_HEIGHT = 460
+
+    def _check_pixel_diff(self, prev_path: str, curr_path: str, region: tuple) -> float:
+        """Detect even subtle light-mode bubbles (#FFFFFF on #F5F5F5 -> diff=10) without extra idle calls."""
+        import numpy as np
+        from PIL import Image
+
+        try:
+            prev = np.array(Image.open(prev_path).convert("RGB"), dtype=np.int16)
+            curr = np.array(Image.open(curr_path).convert("RGB"), dtype=np.int16)
+        except Exception:
+            return 1.0
+        if prev.shape != curr.shape:
+            return 1.0
+        h, w = curr.shape[:2]
+        x1, y1, x2, y2 = region
+        sl = (slice(int(y1 * h), int(y2 * h)), slice(int(x1 * w), int(x2 * w)))
+        diff = np.abs(curr[sl] - prev[sl])
+        # Threshold > 6 catches light-mode #FFFFFF incoming bubbles on #F5F5F5 canvas (diff=10)
+        return float(np.mean(np.any(diff > 6, axis=2)))
+
+
 def build_adaptive_reader(cfg) -> BotPerceptionPipeline:
     """Create a perception pipeline that automatically adapts to any usable resized WeChat window."""
-    reader = BotPerceptionPipeline(profile(cfg.layout))
+    reader = AdaptivePerceptionPipeline(
+        profile(cfg.layout),
+        pixel_diff_threshold=0.0002,
+        # Focus message diff above the bottom composer (~y<0.78) so blinking carets don't trigger idle API calls
+        message_region=(0.30, 0.08, 0.98, 0.78),
+        chat_list_region=(0.0, 0.0, 0.35, 1.0),
+    )
     reader._api_client = VisionClient(cfg)
     if not cfg.layout:
         reader.layout = AdaptiveLayoutParser(reader.layout.profile)
