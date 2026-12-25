@@ -193,3 +193,11 @@ def test_time_reference_is_not_shifted_to_after_completion(agent):
     assert "从制作到烧好" in result.query and "制作完成到烧好" in result.reply
     assert "烧好后还" not in result.reply
     assert ask(agent, "已经烧好后还要等多久？").mode == "missing"
+
+
+def test_booking_does_not_promise_to_submit_a_request(agent):
+    create = cloud_fixture(agent, '{"mode":"answer","query":"怎么预约？","titles":["课程预约"]}')
+    result = ask(agent, "怎么预约体验课？")
+    assert result.verbatim and create.call_count == 1
+    assert "日期和人数" in result.reply and "由老师确认" in result.reply
+    assert "提交" not in result.reply

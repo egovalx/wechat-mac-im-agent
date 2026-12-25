@@ -59,7 +59,7 @@
 - 模拟器只绑定本机回环地址。自动点击、输入、复制、粘贴和回车都通过隔离的浏览器操作接口完成，自动操作的剪贴板只在内存中。没有桌面截图、真实微信窗口、系统按键或系统剪贴板操作。模拟窗口与控制台之间使用同源 WebSocket，模拟会话仍经过项目的 Monitor、ChatListClicker 和发送复核流程。
 - 默认使用 [虚构的陶艺知识库](../config/agent_demo.json)。模拟器忽略真实白名单、真实发送开关和私有知识库路径。云端模式会把本轮模拟来信、当前联系人近期上下文、称呼偏好、知识目录及命中资料发给所选供应商。请勿录入敏感信息，调用会消耗额度。启动云端模拟也不会调用真实微信的视觉识别接口。
 - 云端先用目录、当前问题和对话历史做意图判断、指代消解与问题改写，再从本地精确选择最多三条原文，生成回复。标题或字段不合法时允许重新检索一次，持续无效时停止。生成阶段不会重复发送。金额由本地按人数和单价核算。资料中明确没有的事项会在本地拦下，直接提示需要确认。指代不清时先追问。未确认的历史回答不会当成已发信息。结构错误、模型超时、触发金额检查时不会发出错误文本。数值检查覆盖部分常见单位，不能证明每次回答都正确。
-- 每项的必填字段为唯一的 `title`、非空 `keywords` 数组和 `answer`。可选字段 `topic` 表示主题词，`question` 是本地改写的标准问句，`duration` 引用同一主题下的时长条目，`unit_price` 为每人整数单价，`unavailable` 标记这份资料无法回答的问法。若补入退款等新资料，需同步移除相应的排除词。`verbatim` 为 true 时保留知识库原文，例如从制作完成到烧好的周期。这类问题由模型选出条目，程序直接引用原文，避免把等待时间错放到烧好之后。该方式适用于小型问答库。
+- 每项的必填字段为唯一的 `title`、非空 `keywords` 数组和 `answer`。可选字段 `topic` 表示主题词，`question` 是本地改写的标准问句，`duration` 引用同一主题下的时长条目，`unit_price` 为每人整数单价，`unavailable` 标记这份资料无法回答的问法。若补入退款等新资料，需同步移除相应的排除词。`verbatim` 为 true 时保留知识库原文，例如从制作完成到烧好的周期、预约所需信息和确认人。这类问题由模型选出条目，程序直接引用原文，避免把等待时间错放到烧好之后。该方式适用于小型问答库。
 
 ## 复测方法
 
@@ -78,4 +78,4 @@
 
 常规测试在两个独立浏览器上下文运行，从已渲染的模拟消息列表和气泡构造识别结果。另有一条浅色 2× 像素测试，Apple Vision 只识别浏览器生成的合成窗口截图，通过未读定位、切换到陈屿、模拟输入回车、重新读取本人气泡来确认。两种路径均不能证明真实微信的识别率、兼容性或账号安全。
 
-交付目录包含 [纯聊天窗口录像](../deliverables/sim.mp4)、[收发测试](../deliverables/sim-report.json)、[深色窗口](../deliverables/sim-dark-window.png)、[OCR 轨迹](../deliverables/sim-ocr.json)、[离线问答](../deliverables/kb-report.json)、[云端问答](../deliverables/kb-cloud-report.json) 和 [逐轮阅读版](../deliverables/kb-review.md)。离线与云端测试共用问题和断言，分别保留报告。
+交付目录包含 [纯聊天窗口录像](../deliverables/sim.mp4)、[收发测试](../deliverables/sim-report.json)、[深色窗口](../deliverables/sim-dark-window.png)、[OCR 轨迹](../deliverables/sim-ocr.json)、[离线问答](../deliverables/kb-report.json)、[云端问答](../deliverables/kb-cloud-report.json)、[逐轮阅读版](../deliverables/kb-review.md) 和 [预约定向复测](../deliverables/kb-booking.json)。离线与云端测试共用问题和断言，分别保留报告。
