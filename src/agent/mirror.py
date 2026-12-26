@@ -345,6 +345,64 @@ class MirrorBridge:
                 self.version += 1
             return dec_dict
 
+    def inject_simulated(self, text: str) -> dict:
+        """Inject a simulated incoming message into the current mirrored chat.
+
+        Only mutates simulator state and mirror.db. Never clicks, types, or sends
+        anything on the real WeChat window.
+        """
+        text = (text or "").strip()
+        if not text:
+            return {"ok": False, "error": "消息内容为空"}
+        if len(text) > 2000:
+            return {"ok": False, "error": "消息内容过长"}
+        with self._agent_lock:
+            with self._lock:
+                self._sync_whitelist_locked()
+                chat_name = self.active_chat or ""
+                entry = self._chats.get(chat_name)
+                if not chat_name or entry is None:
+                    return {"ok": False, "error": "当前没有可注入的镜像会话"}
+                if entry.get("group"):
+                    self._push_event_locked("拦截", f"{chat_name} · 群聊不参与自动回复", tone="amber")
+                    self.version += 1
+                    return {"ok": False, "error": "群聊不参与自动回复"}
+                now_hm = time.strftime("%H:%M")
+                entry["messages"].append(
+                    {
+                        "self": False,
+                        "text": text,
+                        "kind": "text",
+                        "sender": "",
+                        "simReply": False,
+                        "time": now_hm,
+                    }
+                )
+                if len(entry["messages"]) > 120:
+                    del entry["messages"][:-120]
+                entry["preview"] = text
+                entry["time"] = now_hm
+                self._push_event_locked("模拟来信", f"{chat_name} · {text[:80]}")
+                self.version += 1
+
+            from .engine import Event
+            import uuid
+
+            event_id = "mirror-inject-" + uuid.uuid4().hex[:24]
+            try:
+                decision = self.agent.handle(Event(event_id, chat_name, text), demo=True)
+            except ModelError as exc:
+                with self._lock:
+                    self._push_event_locked("模型异常", str(exc), tone="red")
+                    self.version += 1
+                return {"ok": False, "error": str(exc)}
+
+            dec_dict = asdict(decision)
+            with self._lock:
+                self._record_decision_locked(chat_name, text, decision, dec_dict)
+                self.version += 1
+            return {"ok": True, "chat": chat_name, **dec_dict}
+
     def _record_decision_locked(self, chat_name: str, incoming_preview: str, decision, dec_dict: dict) -> None:
         if decision.query:
             src_text = "、".join(decision.sources) if decision.sources else (

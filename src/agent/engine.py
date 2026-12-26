@@ -52,6 +52,7 @@ class Decision:
     tokens: int = 0
     verbatim: bool = False
     tools: list[str] = field(default_factory=list)
+    semantic_hits: list[str] = field(default_factory=list)
 
 
 class ModelError(Exception):
@@ -173,12 +174,23 @@ class LanguageModel:
         self.client = OpenAI(api_key=cfg.key, base_url=cfg.endpoint, timeout=cfg.timeout, max_retries=0)
         self.cfg = cfg
         self.usage = threading.local()
+        self.knowledge_embeddings = None
+        if cfg.embedding_model:
+            from .embeddings import KnowledgeEmbeddings
+
+            self.knowledge_embeddings = KnowledgeEmbeddings.from_settings(cfg)
 
     def begin_turn(self):
         self.usage.calls = 0
         self.usage.tokens = 0
         self.usage.tools = []
         self.usage.tool_text = []
+        self.usage.embedding_queried = False
+        self.usage.semantic_hits = []
+
+    def index_knowledge(self, rows):
+        if self.knowledge_embeddings is not None and rows:
+            self.knowledge_embeddings.index_in_background(rows)
 
     @staticmethod
     def _parse_json_object(text: str) -> dict:
@@ -743,4 +755,5 @@ class Agent:
             calls=model.usage.calls if model else 0,
             tokens=model.usage.tokens if model else 0,
             tools=list(getattr(model.usage, "tools", []) or []) if model else [],
+            semantic_hits=list(getattr(model.usage, "semantic_hits", []) or []) if model else [],
         )

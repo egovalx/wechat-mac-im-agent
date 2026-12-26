@@ -1,8 +1,9 @@
 // Two native macOS windows, both restricted to the private loopback server.
 import AppKit
 import WebKit
+import UniformTypeIdentifiers
 
-final class Windows: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDownloadDelegate {
+final class Windows: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDownloadDelegate, WKUIDelegate {
     private let origin = "http://127.0.0.1:\(CommandLine.arguments[1])"
     private var chat: NSWindow!
     private var desk: NSWindow!
@@ -25,6 +26,7 @@ final class Windows: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDo
         config.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame:.zero,configuration:config)
         web.navigationDelegate = self
+        web.uiDelegate = self
         window.contentView = web
         let path = client ? "/?native=1" : "/control"
         web.load(URLRequest(url: URL(string:origin+path)!))
@@ -120,6 +122,23 @@ final class Windows: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDo
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { true }
+    func webView(_ webView:WKWebView, runOpenPanelWith parameters:WKOpenPanelParameters,
+                 initiatedByFrame frame:WKFrameInfo, completionHandler:@escaping ([URL]?)->Void) {
+        let panel=NSOpenPanel()
+        panel.canChooseFiles=true
+        panel.canChooseDirectories=false
+        panel.allowsMultipleSelection=parameters.allowsMultipleSelection
+        let types=["docx","txt","md","markdown","json"].compactMap { UTType(filenameExtension:$0) }
+        if !types.isEmpty { panel.allowedContentTypes=types }
+        panel.message="选择 Word、TXT、Markdown 或 JSON 文件（最大 5 MB）"
+        if let window=webView.window {
+            panel.beginSheetModal(for:window) { response in
+                completionHandler(response == .OK ? panel.urls : nil)
+            }
+        } else {
+            panel.begin { response in completionHandler(response == .OK ? panel.urls : nil) }
+        }
+    }
     func webView(_ webView:WKWebView, decidePolicyFor action:WKNavigationAction,
                  decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
         let url=action.request.url?.absoluteString ?? ""

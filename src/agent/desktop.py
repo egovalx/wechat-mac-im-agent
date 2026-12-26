@@ -681,6 +681,7 @@ def watch(cfg, *, send, switch, once, ui=False, ui_port=8769):
 
             live_cfg = replace(cfg, contacts=store.current())
             agent = Agent(live_cfg, memory, LanguageModel(live_cfg))
+            agent.generate.index_knowledge(agent.rows)
             monitor = Monitor(
                 agent,
                 refresh=refresh,

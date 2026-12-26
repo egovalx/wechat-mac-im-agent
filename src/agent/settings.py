@@ -32,6 +32,9 @@ class Settings:
     ocr_tokens: int
     provider: str = "auto"
     handoff_reply: str = DEFAULT_HANDOFF_REPLY
+    embedding_model: str = ""
+    embedding_key: str = field(default="", repr=False)
+    embedding_min_score: float = 0.70
 
     @classmethod
     def load(cls, demo=False, *, isolated=False):
@@ -58,6 +61,10 @@ class Settings:
         interval = float(env["AGENT_POLL_SECONDS"])
         if not 1 <= interval <= 300:
             raise ValueError("AGENT_POLL_SECONDS 应在 1 到 300 之间")
+        embedding_enabled = not isolated and env.get("AGENT_EMBEDDING_ENABLED", "1") == "1"
+        embedding_score = float(env.get("AGENT_EMBEDDING_MIN_SCORE", "0.70")) if embedding_enabled else 0.70
+        if not 0 < embedding_score <= 1:
+            raise ValueError("AGENT_EMBEDDING_MIN_SCORE 应在 0 到 1 之间且大于 0")
         return cls(
             contacts=frozenset(DEMO_CONTACTS[:2] if demo else items("AGENT_CONTACTS")),
             spam=items("AGENT_SPAM_WORDS"),
@@ -76,4 +83,7 @@ class Settings:
             ocr_model=env["AGENT_OCR_MODEL"],
             ocr_tokens=integer("AGENT_OCR_MAX_TOKENS", 512, 16384),
             handoff_reply=env.get("AGENT_HANDOFF_REPLY", DEFAULT_HANDOFF_REPLY).strip(),
+            embedding_model=env.get("AGENT_EMBEDDING_MODEL", "").strip() if embedding_enabled else "",
+            embedding_key=(env.get("DASHSCOPE_API_KEY", "").strip() or env.get("QWEN_API_KEY", "").strip()) if embedding_enabled else "",
+            embedding_min_score=embedding_score,
         )
