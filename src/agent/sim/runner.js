@@ -3,6 +3,7 @@
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 let running=false,manual,report=[],polling=false,connected=false,transport,sequence=0,state;
 let whitelistContacts=['林晓','陈屿'],whitelistCandidates=[];
+let renderedWhitelist;
 let mode,knowledgeSelected=false,mirrorVersion=-1,mirrorPaused=false,mirrorLiveSend=false,mirrorLiveSwitch=false,mirrorActiveName='';
 const sender=$('#from'),eventsBox=$('#events');
 const pending=new Map();
@@ -20,14 +21,11 @@ function renderSenderSelect(){
  renderWlControls();
 }
 function renderWlControls(){
- const id=Number(sender.value||0),name=seeds[id]?.[0]||'';
- const btn=$('#toggleSenderWl');
  const mirrorOn=Boolean(mode?.mirror);
  const fromWrap=sender.closest('.select');
  const head=sender.closest('form')?.querySelector('.wl-head');
  if(head)head.hidden=mirrorOn;
  if(fromWrap)fromWrap.hidden=mirrorOn;
- $('#wlStrip').hidden=mirrorOn;
  const mirrorTarget=$('#mirrorInjectTarget');
  if(mirrorTarget){
    mirrorTarget.hidden=!mirrorOn;
@@ -36,15 +34,19 @@ function renderWlControls(){
      mirrorTarget.textContent=activeName?'注入到当前镜像会话「'+activeName+'」（只写入模拟机，不发送真机）':'等待真机镜像会话…';
    }
  }
- if(mirrorOn){$('#wlAlert').hidden=true;return;}
- if(isGroupSeed(id)){
-   btn.hidden=true;
- }else{
-   btn.hidden=false;
+ if(!mirrorOn){
+   const id=Number(sender.value||0),name=seeds[id]?.[0]||'';
+   const btn=$('#toggleSenderWl');
    const inWl=whitelistContacts.includes(name);
+   btn.hidden=isGroupSeed(id);
    btn.textContent=inWl?'移出白名单':'+ 加入白名单';
    btn.className='wl-inline-btn'+(inWl?' remove':'');
  }
+ const latest=whitelistCandidates.find(c=>!whitelistContacts.includes(c.name));
+ const snapshot=JSON.stringify([whitelistContacts,latest?.name,latest?.preview]);
+ // Mirror polling must leave the same buttons in place while the user interacts with them.
+ if(snapshot===renderedWhitelist)return;
+ renderedWhitelist=snapshot;
  const strip=$('#wlStrip');strip.replaceChildren();
  add(strip,'span','','白名单：');
  if(!whitelistContacts.length){
@@ -53,11 +55,11 @@ function renderWlControls(){
    whitelistContacts.forEach(c=>{
      const chip=add(strip,'span','wl-chip',c);
      const x=add(chip,'button','','×');x.type='button';x.title='将 '+c+' 移出白名单';
+     x.setAttribute('aria-label',x.title);
      x.onclick=()=>mutateWhitelist('remove',c);
    });
  }
  const alertBox=$('#wlAlert');
- const latest=whitelistCandidates.find(c=>!whitelistContacts.includes(c.name));
  if(!latest){alertBox.hidden=true;}
  else{
    alertBox.hidden=false;alertBox.replaceChildren();
