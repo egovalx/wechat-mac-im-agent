@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import tempfile
 import time
 import unicodedata
@@ -30,9 +31,10 @@ _COMPOSER_BORDER_GRAY = (205, 242)  # 浅色主题下边框灰度（输入框内
 _COMPOSER_BORDER_MAX_CHROMA = 24
 
 # 空输入框（点过/聚焦后）会显示浅灰占位提示「长按鼠标 语音输入」，OCR 会把它读出来，
-# 不能当成已输入的草稿；按文字和下笔灰度两道过滤（真实输入文字是深色笔画，灰度 < 120）。
+# 不能当成已输入的草稿；按文字和下笔灰度两道过滤（浅色主题真实字灰度 < 120，深色主题真实字灰度 > 165）。
 _COMPOSER_PLACEHOLDER_KEYS = frozenset({"长按鼠标语音输入"})
 _COMPOSER_INK_GRAY = 120
+_COMPOSER_DARK_INK_GRAY = 165
 _COMPOSER_INK_MIN_RATIO = 0.005
 
 # 只有模拟器（TabControls）还会走这条剪贴板回读：在编辑菜单里点 复制/拷贝，再读剪贴板
@@ -137,7 +139,10 @@ def _composer_match_key(text: str) -> str:
 
 
 def _filter_composer_items(items, gray) -> list[str]:
-    """过滤输入框 OCR 结果：丢掉空输入框的浅灰占位提示（如「长按鼠标 语音输入」）等非输入内容。"""
+    """过滤输入框 OCR 结果：丢掉空输入框的浅灰占位提示（如「长按鼠标 语音输入」）等非输入内容（兼容浅/深色主题）。"""
+    import numpy as np
+
+    is_dark = bool(gray is not None and getattr(gray, "size", 0) and float(np.median(gray)) < 128.0)
     lines = []
     for item in items:
         text = (getattr(item, "text", "") or "").strip()
@@ -148,14 +153,16 @@ def _filter_composer_items(items, gray) -> list[str]:
         bbox = getattr(item, "bbox", None)
         if bbox is not None and gray is not None:
             region = gray[bbox.y:bbox.y + bbox.height, bbox.x:bbox.x + bbox.width]
-            if region.size and (region < _COMPOSER_INK_GRAY).mean() < _COMPOSER_INK_MIN_RATIO:
-                continue  # 没有深色笔画：占位提示一类的浅灰文字，不是真正输入的内容
+            if region.size:
+                ink_ratio = (region > _COMPOSER_DARK_INK_GRAY).mean() if is_dark else (region < _COMPOSER_INK_GRAY).mean()
+                if ink_ratio < _COMPOSER_INK_MIN_RATIO:
+                    continue  # 缺乏高对比笔画：占位提示一类的低对比文字，不是真正输入的内容
         lines.append(text)
     return lines
 
 
 def _composer_crop(image, divider_x: int | None, scale: float):
-    """从整窗截图里裁出输入框的文字区域（不含上方消息列表和下方工具栏）。"""
+    """从整窗截图里裁出输入框的文字区域（不含上方消息列表和下方工具栏，兼容浅/深色主题）。"""
     import numpy as np
 
     width, height = image.size
@@ -169,7 +176,12 @@ def _composer_crop(image, divider_x: int | None, scale: float):
     rgb = np.asarray(image.convert("RGB"), dtype=np.int16)
     neutral = (rgb.max(axis=2) - rgb.min(axis=2)) <= _COMPOSER_BORDER_MAX_CHROMA
     span_left = min(right - 1, left + round(20 * scale))
-    low, high = _COMPOSER_BORDER_GRAY
+    bg_slice = gray[max(0, bottom - round(25 * scale)):bottom, span_left:right]
+    bg = float(np.median(bg_slice)) if bg_slice.size else 250.0
+    if bg >= 128.0:
+        low, high = _COMPOSER_BORDER_GRAY
+    else:
+        low, high = int(bg + 8), min(120, int(bg + 55))
     for y in range(round(height * 0.35), bottom):
         row = gray[y, span_left:right]
         tint = neutral[y, span_left:right]
@@ -328,8 +340,20 @@ class PrivateSender(WeChatMessageSender):
         # 输入框可视行数有限：只读到预期文本里连续的一段（开头/中间/结尾）时也算匹配
         if len(act) >= min(len(exp), 24) and act in exp:
             return True
-        # OCR 偶发个别字识别偏差：较长文本按相似度放行
-        if len(act) >= 16 and abs(len(act) - len(exp)) <= max(2, len(exp) // 10):
+        exp_digits = re.findall(r"\d+", exp)
+        act_digits = re.findall(r"\d+", act)
+        # Vision OCR 常把 emoji（如 😊）识别成 1~3 个小写字母（如 c / o），短句同样放行，但绝不放行额外中文草稿或错数字
+        emoji_count = sum(1 for ch in (expected or "") if unicodedata.category(ch) == "So")
+        if emoji_count and exp_digits == act_digits:
+            if act.startswith(exp) and re.fullmatch(r"[a-z]{1,3}", act[len(exp):]):
+                return True
+            if (
+                0 < len(act) - len(exp) <= emoji_count * 2
+                and re.findall(r"[\u4e00-\u9fff]", act) == re.findall(r"[\u4e00-\u9fff]", exp)
+            ):
+                return True
+        # OCR 偶发个别字识别偏差：较长文本在所有数字完全一致的前提下按相似度放行
+        if len(act) >= 16 and exp_digits == act_digits and abs(len(act) - len(exp)) <= max(2, len(exp) // 10):
             import difflib
 
             if difflib.SequenceMatcher(None, act, exp).ratio() >= 0.92:

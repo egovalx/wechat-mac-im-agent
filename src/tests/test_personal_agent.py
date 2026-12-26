@@ -703,10 +703,20 @@ def test_composer_crop_excludes_toolbar_and_message_area():
     assert 178 <= crop.size[1] <= 185  # 顶边=边框行+2pt 内边距，底边避开工具栏
     assert crop.convert("L").getextrema()[0] > 200  # 底部工具栏的深色图标没有被裁进来
 
-    # 找不到顶边框（如深色主题/异常截图）：退回固定高度估算，仍然避开底部工具栏
+    # 找不到顶边框（异常截图）：退回固定高度估算，仍然避开底部工具栏
     plain = Image.new("RGB", (2326, 1512), (250, 250, 250))
     fallback = _composer_crop(plain, divider_x=None, scale=2.0)
     assert fallback.size == (2320 - round(2326 * 0.262), 1412 - 1232)
+
+    # 深色主题微信：背景约 28，顶边框约 56，自动识别深色顶边框并裁掉底部工具栏
+    dark_img = Image.new("RGB", (2326, 1512), (28, 28, 28))
+    dark_draw = ImageDraw.Draw(dark_img)
+    dark_draw.line((606, 1225, 2320, 1226), fill=(56, 56, 56), width=2)
+    dark_draw.rectangle((650, 1426, 1250, 1460), fill=(220, 220, 220))
+    dark_crop = _composer_crop(dark_img, divider_x=600, scale=2.0)
+    assert dark_crop.size[0] == 2320 - 606
+    assert 178 <= dark_crop.size[1] <= 185
+    assert dark_crop.convert("L").getextrema()[1] < 100
 
 
 def test_composer_crop_ignores_long_green_bubble_rows():
@@ -724,7 +734,7 @@ def test_composer_crop_ignores_long_green_bubble_rows():
 
 
 def test_composer_ocr_filters_placeholder_hint_but_keeps_real_text():
-    """空输入框聚焦后微信会显示浅灰占位提示「长按鼠标 语音输入」，不能当成草稿。"""
+    """空输入框聚焦后微信会显示浅灰占位提示「长按鼠标 语音输入」，不能当成草稿（浅/深色主题均生效）。"""
     import numpy as np
     from src.agent.sender import _filter_composer_items
 
@@ -744,10 +754,25 @@ def test_composer_ocr_filters_placeholder_hint_but_keeps_real_text():
     dark[20:45, 30:260] = 30
     assert _filter_composer_items([item("长按鼠标 语音输入", 30, 20, 230, 25)], dark) == []
 
+    # 深色主题：背景 28，暗灰占位提示 95 被过滤，亮白真实输入 230 保留
+    dark_bg = np.full((100, 400), 28, dtype=np.int16)
+    dark_bg[20:45, 30:260] = 95
+    dark_bg[60:95, 30:320] = 230
+    assert _filter_composer_items(
+        [item("随便什么提示", 30, 20, 230, 25), item("深色模式回复", 30, 60, 290, 35)], dark_bg
+    ) == ["深色模式回复"]
+
 
 def test_private_sender_match_tolerates_ocr_punctuation_and_visible_scroll_window():
     assert PrivateSender._clipboard_text_matches("你好呀～有什么可以帮你的吗？", "你好呀~有什么可以帮你的吗?")
     assert PrivateSender._clipboard_text_matches("你好呀！有什么可以帮你的吗？😊", "你好呀，有什么可以帮你的吗")
+    # 实测 Vision OCR 把末尾/句中 emoji（😊）误识别为小写字母 c，短句同样放行
+    assert PrivateSender._clipboard_text_matches("你好呀！有什么可以帮你的吗？😊", "你好呀！有什么可以帮你的吗？c")
+    assert PrivateSender._clipboard_text_matches("好呀😊", "好呀c")
+    assert PrivateSender._clipboard_text_matches("好呀😊随时问我", "好呀c随时问我")
+    # 价格/数字不一致（哪怕长句相似度 > 0.92）和混入草稿仍然严格拦截
+    assert PrivateSender._clipboard_text_matches("手捏陶体验课每人 168 元，周六日下午开课。", "手捏陶体验课每人 169 元，周六日下午开课。") is False
+    assert PrivateSender._clipboard_text_matches("好呀😊", "草稿好呀c") is False
     assert PrivateSender._clipboard_text_matches("完全不同的一句话", "你好呀～有什么可以帮你的吗？") is False
 
     long_text = "这是一条比较长的回复，用来验证输入框滚动时只读到可见的一段文字也能通过校验。" * 2
