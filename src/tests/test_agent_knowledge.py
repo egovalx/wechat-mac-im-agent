@@ -154,11 +154,187 @@ def test_missing_title_or_false_price_not_sent(agent):
     assert silent.status == "review" and not silent.reply
 
 
-def test_availability_never_uses_external_call(agent):
+def test_invented_pickup_registration_offer_falls_back_to_kb_wording(agent):
+    # 真机 16:18：问「可以寄快递吗」，资料（作品领取）只有「到店自取或快递到付」，模型却加了「拍照确认」
+    # 「需要我帮你登记收件信息吗」并顺势索要姓名电话地址。现在不采信这段加戏，只回资料原文。
+    cloud_fixture(
+        agent,
+        '{"mode":"answer","query":"可以寄快递吗","titles":["作品领取"]}',
+        '{"intent":"作品寄送","reply":"可以的～手捏陶作品烧好后支持快递到付，寄出前我们会拍照确认哦！需要我帮你登记收件信息吗？"}',
+    )
+    decision = ask(agent, "可以寄快递吗")
+    assert decision.intent == "含未确认的服务承诺"
+    assert decision.reply == "作品烧好后可以到店自取，也可以安排快递到付。"
+    assert "登记" not in decision.reply and "收件" not in decision.reply and "拍照" not in decision.reply
+
+    # 16:20 那条「地址您已提供，我帮您记下啦！」同样不算数
+    cloud_fixture(
+        agent,
+        '{"mode":"answer","query":"可以寄快递吗","titles":["作品领取"]}',
+        '{"intent":"作品领取","reply":"可以寄快递哦，烧好后安排到付～地址您已提供，我帮您记下啦！"}',
+    )
+    again = ask(agent, "可以寄快递吗？")
+    assert again.reply == "作品烧好后可以到店自取，也可以安排快递到付。"
+    assert "记下" not in again.reply
+
+    # 同义说法（「地址我记下了」）也拦；但称呼偏好是真记进 contacts 的，「记住啦」不能被误伤
+    cloud_fixture(
+        agent,
+        '{"mode":"answer","query":"可以寄快递吗","titles":["作品领取"]}',
+        '{"intent":"作品领取","reply":"好的，地址我记下了～"}',
+    )
+    third = ask(agent, "那地址呢")
+    assert third.reply == "作品烧好后可以到店自取，也可以安排快递到付。"
+    cloud_fixture(agent, '{"intent":"记住称呼","reply":"好呀小满，我记住啦！"}')
+    learned = ask(agent, "以后要叫我小满")
+    assert learned.reply == "好呀小满，我记住啦！"
+
+
+def test_shipping_info_is_registered_and_recalled(agent):
+    from src.agent.memory import parse_shipping
+
+    assert parse_shipping("你们店地址在哪") is None
+    assert parse_shipping("我的地址是什么") is None
+    detail = parse_shipping("廖某 18279185754，湖南省长沙市岳麓区。天健云龙府6栋")
+    assert detail == {"收件人": "廖某", "电话": "18279185754", "地址": "湖南省长沙市岳麓区。天健云龙府6栋"}
+
+    registered = agent.handle(Event("ship-1", "林晓", "廖某 18279185754，湖南省长沙市岳麓区。天健云龙府6栋"), demo=True)
+    assert registered.intent == "收件信息登记" and registered.mode == "shipping"
+    assert "已帮您登记收件信息" in registered.reply and "18279185754" in registered.reply
+    assert (
+        agent.memory.context("林晓", 5)[0]["收件信息"]
+        == "收件人：廖某；电话：18279185754；地址：湖南省长沙市岳麓区。天健云龙府6栋"
+    )
+
+    # 「那你说一下，我的地址是什么」→ 直接报出登记过的内容（真机那次被 planner 判成了指代不明）
+    recall = agent.handle(Event("ship-2", "林晓", "那你说一下，我的地址是什么"), demo=True)
+    assert recall.intent == "收件信息查询" and recall.mode == "shipping"
+    assert "湖南省长沙市岳麓区" in recall.reply and "18279185754" in recall.reply
+
+    # 真机 16:57：「我之前记录的地址是什么」里有「记录的」没命中召回正则 → 走了 planner 回「还不确定」
+    recorded = agent.handle(Event("ship-2b", "林晓", "我之前记录的地址是什么"), demo=True)
+    assert recorded.intent == "收件信息查询" and "湖南省长沙市岳麓区" in recorded.reply
+    recorded_info = agent.handle(Event("ship-2c", "林晓", "那我之前记录的收件信息是什么"), demo=True)
+    assert recorded_info.intent == "收件信息查询" and "18279185754" in recorded_info.reply
+
+    # 没登记过的联系人问 → 明说还没登记
+    other = agent.handle(Event("ship-3", "陈屿", "我的收件信息是什么"), demo=True)
+    assert "还没有" in other.reply
+
+    # 带标签的写法也能登记并覆盖旧地址
+    updated = agent.handle(
+        Event("ship-4", "林晓", "收件人：张三 电话 13800138000 地址：湖南省长沙市芙蓉区五一广场1号"), demo=True
+    )
+    assert "张三" in updated.reply and "13800138000" in updated.reply
+    assert "芙蓉区" in agent.handle(Event("ship-5", "林晓", "我的地址是什么"), demo=True).reply
+
+    # 真登记过之后：模型说「已登记过收件信息」算实话（不再被换成资料原文）；但「拍照确认」这种编的流程照样拦
+    cloud_fixture(
+        agent,
+        '{"mode":"answer","query":"可以寄快递吗","titles":["作品领取"]}',
+        '{"intent":"作品寄送","reply":"可以的，您的收件信息已登记过，烧好后快递到付～"}',
+    )
+    after = ask(agent, "可以寄快递吗")
+    assert "已登记" in after.reply
+    cloud_fixture(
+        agent,
+        '{"mode":"answer","query":"可以寄快递吗","titles":["作品领取"]}',
+        '{"intent":"作品寄送","reply":"可以的，寄出前我们会拍照确认哦！"}',
+    )
+    assert "拍照确认" not in ask(agent, "寄快递前会拍照吗").reply
+    # 真机 16:59：登记过之后守卫放太松，「按您留的地址寄出…需要我帮您备注一下吗」这种代办承诺又溜出去了
+    cloud_fixture(
+        agent,
+        '{"mode":"answer","query":"能快递吗","titles":["作品领取"]}',
+        '{"intent":"作品寄送","reply":"可以快递到付哦～烧好后我们会按您留的地址（长沙市岳麓区天健云龙府6栋）寄出，收件人廖某，电话18279185754。需要我帮您备注一下吗？"}',
+    )
+    managed = ask(agent, "能快递吗")
+    assert managed.intent == "含未确认的服务承诺"
+    assert managed.reply == "作品烧好后可以到店自取，也可以安排快递到付。"
+
+
+def test_shipping_info_is_encrypted_at_rest_and_decrypted_on_read(agent):
+    detail = "廖某 18279185754，湖南省长沙市岳麓区。天健云龙府6栋"
+    agent.handle(Event("enc-1", "林晓", detail), demo=True)
+
+    raw_facts = agent.memory.db.execute("SELECT facts FROM contacts WHERE chat='林晓'").fetchone()[0]
+    raw_question, raw_answer = agent.memory.db.execute(
+        "SELECT question, answer FROM turns WHERE chat='林晓' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert '"enc:v1:' in raw_facts
+    assert "18279185754" not in raw_facts and "岳麓区" not in raw_facts
+    assert raw_question.startswith("enc:v1:") and "18279185754" not in raw_question and "岳麓区" not in raw_question
+    assert raw_answer.startswith("enc:v1:") and "18279185754" not in raw_answer
+
+    facts, turns = agent.memory.context("林晓", 5)
+    assert facts["收件信息"] == "收件人：廖某；电话：18279185754；地址：湖南省长沙市岳麓区。天健云龙府6栋"
+    assert "18279185754" in turns[-1][0] and "已帮您登记收件信息" in turns[-1][1]
+
+
+def test_vault_roundtrip_tamper_and_legacy_plaintext_migration(tmp_path):
+    from src.agent.memory import Memory
+    from src.agent.vault import PREFIX, Vault
+
+    vault = Vault.for_db(tmp_path / "m.db")
+    token = vault.encrypt("13800138000")
+    assert token.startswith(PREFIX) and "13800138000" not in token
+    assert vault.decrypt(token) == "13800138000"
+    assert vault.decrypt("plain text") == "plain text"
+    assert Vault.for_db(tmp_path / "m.db").decrypt(token) == "13800138000"  # key 文件复用
+    bad = token[:-4] + ("AAAA" if not token.endswith("AAAA") else "BBBB")
+    assert vault.decrypt(bad) == ""  # 被改过解不开，不给乱码
+
+    # 旧库里明文写的收件信息 / 含手机号的消息：打开库时补加密，读出来还是明文
+    db = tmp_path / "legacy.db"
+    old = Memory(db)
+    with old.db:
+        old.db.execute(
+            "INSERT INTO contacts VALUES(?,?)",
+            ("林晓", json.dumps({"收件信息": "收件人：廖某；电话：18279185754；地址：长沙"}, ensure_ascii=False)),
+        )
+        old.db.execute(
+            "INSERT INTO turns(chat,event,question,answer,status) VALUES(?,?,?,?,?)",
+            ("林晓", "e1", "廖某 18279185754，长沙", "好的", "confirmed"),
+        )
+    old.db.close()
+    reopened = Memory(db)
+    raw = reopened.db.execute("SELECT facts FROM contacts").fetchone()[0]
+    assert "18279185754" not in raw
+    assert reopened.context("林晓", 5)[0]["收件信息"].endswith("18279185754；地址：长沙")
+    assert "18279185754" in reopened.context("林晓", 5)[1][0][0]
+    reopened.db.close()
+
+
+def test_shipping_message_already_in_history_is_backfilled_on_open(tmp_path):
+    # 真机 16:20 发过地址（后来是 turns 101），但那时还没登记功能：重启打开库时自动把最近一条收件信息补进 contacts
+    from src.agent.memory import Memory
+
+    db = tmp_path / "old.db"
+    old = Memory(db)
+    with old.db:
+        old.db.execute(
+            "INSERT INTO turns(chat,event,question,answer,status) VALUES(?,?,?,?,?)",
+            ("测试2", "e1", "廖某 18279185754，湖南省长沙市岳麓区。天健云龙府6栋", "好的", "confirmed"),
+        )
+    old.db.close()
+    reopened = Memory(db)
+    facts, _ = reopened.context("测试2", 5)
+    assert facts["收件信息"] == "收件人：廖某；电话：18279185754；地址：湖南省长沙市岳麓区。天健云龙府6栋"
+    raw = reopened.db.execute("SELECT facts FROM contacts WHERE chat='测试2'").fetchone()[0]
+    assert "18279185754" not in raw and "enc:v1:" in raw
+    reopened.db.close()
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["周六还有位吗？", "周六手捏陶体验课还有课吗？", "周日还能约吗？", "周日还能报吗？", "名额满员了吗？"],
+)
+def test_availability_never_uses_external_call(agent, text):
     model = LanguageModel(agent.cfg)
     model.client = Mock()
     agent.generate = model
-    assert ask(agent, "周六还有位吗？").mode == "missing"
+    decision = ask(agent, text)
+    assert decision.mode == "missing" and "余位" in decision.reply
     model.client.chat.completions.create.assert_not_called()
 
 
@@ -202,7 +378,10 @@ def test_time_reference_is_not_shifted_to_after_completion(agent):
     assert create.call_count == 1 and result.verbatim
     assert "从制作到烧好" in result.query and "制作完成到烧好" in result.reply
     assert "烧好后还" not in result.reply
-    assert ask(agent, "已经烧好后还要等多久？").mode == "missing"
+    # 「已经烧好后还要等多久」命中 unavailable 直接判 missing（不经过 planner），随后模型寒暄式兜底也要带“确认”口径
+    cloud_fixture(agent, '{"intent":"烧制时间","reply":"烧好之后还要等多久我这边没有准确信息，需要向老师确认一下～"}')
+    after = ask(agent, "已经烧好后还要等多久？")
+    assert after.mode == "missing" and "确认" in after.reply and "10 到 14 天" not in after.reply
 
 
 def test_booking_does_not_promise_to_submit_a_request(agent):
@@ -220,6 +399,19 @@ def test_missing_facts_do_not_misroute_to_seat_availability(agent):
     discount = ask(agent, "两位能打折吗？")
     assert discount.mode == "missing" and "确认" in discount.reply
     assert "余位" not in discount.reply and "名额" not in discount.reply
+
+
+def test_duration_answer_drops_pickup_title_the_planner_also_picked(agent):
+    cloud_fixture(agent, '{"mode":"answer","query":"成品多久能拿？","titles":["作品烧制周期","作品领取"]}')
+    d = ask(agent, "我不是问价格，我是问成品多久能拿？")
+    assert d.sources == ["作品烧制周期"] and "10" in d.reply and "到付" not in d.reply
+
+
+def test_missing_reply_without_hedge_is_replaced_by_fixed_template(agent):
+    # 「停车位在哪」命中 unavailable 直接判 missing（不经过 planner），随后模型回复没带“要核实”口径
+    cloud_fixture(agent, '{"intent":"停车咨询","reply":"我们店门口有专属停车位，您来的时候告诉我车牌号，我帮您预留哦～"}')
+    d = ask(agent, "停车位在哪？")
+    assert d.mode == "missing" and "确认" in d.reply and "专属停车位" not in d.reply and "预留" not in d.reply
 
 
 def test_multi_course_pricing_and_duration_isolation(agent):
@@ -291,14 +483,94 @@ def test_qwen_chat_misclassification_recovers_kb_and_avoids_extra_retry(agent):
     assert decision3.mode == "answer" and set(decision3.sources) == {"少儿编程课程", "机器人课程"}
     assert decision3.status == "demo" and decision3.calls == create3.call_count == 2
 
-    # 4. Pure greeting stays chat and does not falsely pull KB entries
-    create4 = cloud_fixture(
-        agent,
-        '{"mode":"chat","query":"你好","titles":[]}',
-        '{"intent":"问候","reply":"你好呀！有什么可以帮你的吗？"}',
-    )
+    # 4. Pure greeting stays chat and does not falsely pull KB entries (nor reach the planner at all)
+    create4 = cloud_fixture(agent, '{"intent":"问候","reply":"你好呀！有什么可以帮你的吗？"}')
     decision4 = ask(agent, "你好")
     assert decision4.mode == "chat" and not decision4.sources and decision4.status == "demo"
+    assert decision4.calls == create4.call_count == 1
+
+
+def test_pure_greeting_skips_planner_even_with_price_questions_in_history(agent):
+    # 真机 16:08：清空记录后发「你好」，qwen planner 带着历史把「你好」改写成「两个人参加手捏陶体验课一共多少钱」
+    # → 依据课程费用 → 答了 336 元 → 不在资料里 → 事实需复核 → handoff。寒暄不能再让 planner 改写。
+    ask(agent, "两个人多少钱")  # 先留下一条价格相关的历史
+    create = cloud_fixture(agent, '{"intent":"问候","reply":"你好呀！想了解课程、费用还是到店路线？"}')
+    decision = ask(agent, "你好")
+    assert decision.mode == "chat" and not decision.sources and decision.status == "demo"
+    assert decision.reply == "你好呀！想了解课程、费用还是到店路线？"
+    assert decision.calls == create.call_count == 1
+
+
+def test_short_ack_is_not_rewritten_into_old_question(agent):
+    # 真机 16:18：上一句问「需要我帮你登记收件信息吗」，用户回「需要」，qwen planner 带历史把「需要」改写成
+    # 「作品从制作到烧好需要多久？」→ 答成 10~14 天，答非所问。极短确认词直接澄清，不交给 planner 改写。
+    from src.agent.knowledge import Plan
+
+    model = LanguageModel(agent.cfg)
+    model.client = Mock()
+    model.plan = Mock(return_value=Plan("作品从制作到烧好需要多久？", ("作品烧制周期",), "answer"))
+    agent.generate = model
+    decision = ask(agent, "需要")
+    assert decision.mode == "clarify" and not decision.sources
+    assert decision.reply.startswith("好的") and "10 到 14 天" not in decision.reply
+    model.plan.assert_not_called()
+
+
+def test_composite_classes_and_price_question_reconciles_to_price_row(agent):
+    # 真机 16:58：「周末有课吗？然后两个人是多少钱」→ planner 把三门课全勾上（三个 unit_price），
+    # estimate 要求恰好一个收费条目 → 不算核算，模型硬算出 398 元 → 事实需复核 → 转人工。
+    cloud_fixture(
+        agent,
+        '{"mode":"answer","query":"周末有课吗？两个人多少元？","titles":["周末陶艺课","拉坯体验课","釉下彩绘课"]}',
+        '{"intent":"课程咨询","reply":"周末（周六、周日）下午2点有手捏陶体验课～两人一共336元哦！"}',
+    )
+    decision = ask(agent, "周末有课吗？然后两个人是多少钱")
+    assert decision.status == "demo" and "336" in decision.reply
+    assert decision.sources == ["周末陶艺课", "课程费用"]
+
+
+def test_greeting_with_vocative_stays_chat(agent):
+    # 真机 16:44：「美女，你在吗」没被 PURE_CHAT_RE 拦住，planner 带历史把它改写成「我的地址是什么」→ 澄清句。
+    create = cloud_fixture(agent, '{"intent":"问候","reply":"在的呀～想了解课程还是费用呢？"}')
+    decision = ask(agent, "美女，你在吗")
+    assert decision.mode == "chat" and not decision.sources and decision.status == "demo"
+    assert decision.reply == "在的呀～想了解课程还是费用呢？"
+    assert decision.calls == create.call_count == 1
+
+
+def test_photo_confirmation_variants_and_help_offers_are_guarded():
+    from src.agent.engine import unsupported_offer
+
+    evidence = "作品烧好后可以到店自取，也可以安排快递到付。"
+    for reply in (
+        "可以的～烧好的作品支持快递到付，寄出前我们会拍照给你确认哦！需要我帮你安排吗？",  # 16:44 复现里漏拦的变体
+        "好的，等作品烧好后就帮您安排快递到付～",
+        "烧好的作品可以安排快递到付哦～需要我帮您登记收件信息吗？",
+        "可以安排快递寄送，到付哦～需要我帮你打包好发走吗？",
+    ):
+        assert unsupported_offer(reply, evidence) is True
+
+
+def test_shipping_requests_guide_address_registration(agent):
+    # 用户明确要用快递 / 让我们寄 / 要给地址：直接引导发收件信息来登记（登记是真落库的），不再说“流程不确定 / 办不了”
+    for text in ("怎么快递", "快递到付怎么弄", "那你帮我发快递吧", "我给你快递地址，你帮我寄", "用快递寄"):
+        guided = ask(agent, text)
+        assert guided.mode == "shipping" and guided.intent == "收件信息登记引导"
+        assert "收件人" in guided.reply and "电话" in guided.reply and "详细地址" in guided.reply and "登记" in guided.reply
+        assert "办不了" not in guided.reply and "不确定" not in guided.reply and "到店自取" not in guided.reply
+
+    # 问快递价格/拍照这类细节不会被引导话术劫持
+    cloud_fixture(
+        agent,
+        '{"mode":"answer","query":"寄快递前会拍照吗","titles":["作品领取"]}',
+        '{"intent":"作品寄送","reply":"可以的，寄出前我们会拍照确认哦！"}',
+    )
+    assert "拍照确认" not in ask(agent, "寄快递前会拍照吗").reply
+
+    # 已经登记过收件信息：引导时直接报出已登记内容，并提醒寄出安排要老师确认、可发新地址修改
+    agent.handle(Event("guide-1", "林晓", "廖某 18279185754，湖南省长沙市岳麓区天健云龙府6栋"), demo=True)
+    registered = ask(agent, "你帮我寄快递吧")
+    assert registered.mode == "shipping" and "廖某" in registered.reply and "寄出安排需要跟老师确认" in registered.reply
 
 
 def test_natural_name_memory_and_history_recall_not_blocked(agent):
@@ -367,7 +639,144 @@ def test_soft_consultative_questions_get_warm_guidance_while_hard_facts_stay_gua
     assert d2.status == "review" and "199元" in d2.intent and "199" not in d2.reply
 
     # 3. Hard missing facts (parking / discounts / seat availability / weather) NEVER get upgraded to consult
-    c3 = cloud_fixture(agent, '{"mode":"missing","query":"今天能开专票吗？","titles":[]}')
+    c3 = cloud_fixture(
+        agent,
+        '{"mode":"missing","query":"今天能开专票吗？","titles":[]}',
+        '{"intent":"发票咨询","reply":"今天能不能开专票我这边不确定，需要向老师确认一下～"}',
+    )
     d3 = ask(agent, "今天能开专票吗？")
     assert d3.mode == "missing" and "确认" in d3.reply and c3.call_count == 1
 
+
+
+def test_unbacked_process_words_are_blocked(agent):
+    # 白名单式校验：回复里出现资料原文没有的流程/承诺词（按地址寄出、拍照、备注……）就拦，不靠枚举措辞变体
+    from src.agent.engine import unbacked_process
+
+    evidence = "作品烧好后可以到店自取，也可以安排快递到付。"
+    assert unbacked_process("可以的，烧好后按您留的地址寄出，寄出前会拍照留底～", evidence) is True
+    assert unbacked_process("可以安排快递到付哦～需要我帮您备注一下吗？", evidence) is True
+    assert unbacked_process(evidence, evidence) is False
+
+    cloud_fixture(
+        agent,
+        '{"mode":"answer","query":"能快递吗","titles":["作品领取"]}',
+        '{"intent":"作品寄送","reply":"可以安排快递到付哦～烧好后按您留的地址寄出，寄出前会拍照留底～"}',
+    )
+    decision = ask(agent, "能快递吗")
+    assert decision.intent == "含未确认的服务承诺"
+    assert decision.reply == "作品烧好后可以到店自取，也可以安排快递到付。"
+
+
+def test_unrelated_planner_rewrite_is_not_trusted(agent):
+    # planner 带历史把原句改写成毫不相干的问题时，不采信改写，回落本地匹配；有指代词时仍允许改写
+    from src.agent.knowledge import Plan, resolve
+
+    def planner(text, history, rows):
+        return Plan("两个人参加手捏陶体验课一共多少钱？", ("课程费用",), "answer")
+
+    plan = resolve(agent.rows, "随便聊聊陶艺", [], planner)
+    assert "手捏陶" not in plan.query
+    shifted = resolve(agent.rows, "那这个多少钱", [], planner)
+    assert shifted.query == "两个人参加手捏陶体验课一共多少钱？"
+
+
+def test_recipient_name_is_not_turned_into_a_title(agent):
+    # 真机 16:56：登记过「收件人：廖某」后，模型把收件人当称呼、还按名字猜性别叫「廖姐」。
+    # 现在：给模型的【记忆】不带收件人/电话/地址原文；没明确称呼时回复里的「廖姐/廖女士」也剥掉。
+    from src.agent.memory import masked_facts, strip_invented_title
+
+    agent.handle(Event("title-1", "林晓", "廖某 18279185754，湖南省长沙市岳麓区天健云龙府6栋"), demo=True)
+    facts = agent.memory.context("林晓", 5)[0]
+    assert facts["收件信息"].startswith("收件人：廖某") and "称呼" not in facts
+    masked = masked_facts(facts)["收件信息"]
+    assert "廖某" not in masked and "18279185754" not in masked and "已登记" in masked
+
+    assert strip_invented_title("在的在的～廖姐，有什么需要我帮忙的吗？", facts) == "在的在的～有什么需要我帮忙的吗？"
+    assert strip_invented_title("廖女士您好，请问有什么可以帮您？", facts) == "您好，请问有什么可以帮您？"
+    # 明确说过称呼的（以后叫我小满）不动
+    assert strip_invented_title("小满，周末有课哦～", {"称呼": "小满", "收件信息": facts["收件信息"]}) == "小满，周末有课哦～"
+
+    create = cloud_fixture(
+        agent,
+        '{"mode":"answer","query":"能快递吗","titles":["作品领取"]}',
+        '{"intent":"作品寄送","reply":"在的在的～廖姐，作品烧好后可以到店自取，也可以安排快递到付哦～"}',
+    )
+    decision = ask(agent, "能快递吗")
+    assert "廖姐" not in decision.reply and "廖" not in decision.reply
+    assert decision.reply == "在的在的～作品烧好后可以到店自取，也可以安排快递到付哦～"
+    answer = json.loads(create.call_args_list[1].kwargs["messages"][1]["content"])
+    assert "廖某" not in str(answer["记忆"]) and "18279185754" not in str(answer["记忆"])
+
+
+def test_elliptical_followup_uses_recent_course_when_planner_says_clarify(agent):
+    # 真机 17:18：上一轮刚问「手捏陶周末有课吗」，接着问「一节课多少钱」，planner 带长历史没改写出来、原样判 clarify。
+    # 现在 clarify + 省略主语的追问 → 用最近一轮的课程名确定性补全，再走本地匹配。
+    agent.memory.record("林晓", "ctx-1", "手捏陶周末有课吗", "有的！周末（周六、周日）每天下午2点都有一场手捏陶体验课～", "confirmed", {})
+    cloud_fixture(
+        agent,
+        '{"mode":"clarify","query":"一节课多少钱","titles":[]}',
+        '{"intent":"课程费用","reply":"手捏陶体验课每人 168 元～"}',
+    )
+    d = ask(agent, "一节课多少钱")
+    assert d.status == "demo" and d.sources == ["课程费用"] and "168" in d.reply and "手捏陶" in d.query
+
+    # 上一轮同时提到多门课 → 指代确实不明，仍然澄清，不瞎猜
+    agent.memory.record("林晓", "ctx-2", "你们有哪些课", "我们有手捏陶、拉坯和釉下彩绘三门体验课。", "confirmed", {})
+    cloud_fixture(agent, '{"mode":"clarify","query":"一节课多少钱","titles":[]}')
+    ambiguous = ask(agent, "一节课多少钱")
+    assert ambiguous.mode == "clarify" and "哪一项" in ambiguous.reply
+
+
+def test_elliptical_followup_handles_other_wordings(agent):
+    from src.agent.knowledge import Plan, resolve
+
+    history = [("手捏陶周末有课吗", "有的！周末（周六、周日）每天下午2点都有一场手捏陶体验课～")]
+    calls = []
+
+    def planner(text, hist, rows):
+        calls.append(text)
+        if text.startswith("手捏陶体验课 "):
+            return Plan(text.replace(" ", "") + "？", ("课程费用",), "answer")
+        return Plan(text, (), "clarify")
+
+    for wording in ("学费多少", "一节课多贵", "一节多少"):
+        calls.clear()
+        plan = resolve(agent.rows, wording, history, planner)
+        assert plan.mode == "answer" and plan.titles == ("课程费用",)
+        assert calls == [wording]
+
+    assert resolve(agent.rows, "拉坯多少钱", history, lambda t, h, r: Plan("拉坯多少钱", ("拉坯体验课",), "answer")).titles == ("拉坯体验课",)
+    quiet = []
+    chatter = resolve(agent.rows, "今天天气不错", history, lambda t, h, r: quiet.append(t) or Plan("今天天气不错", (), "clarify"))
+    assert chatter.mode == "clarify" and quiet == ["今天天气不错"]
+
+
+def test_comparison_uses_both_recent_courses_and_current_prices(agent):
+    ask(agent, "拉坯多少钱？")
+    ask(agent, "彩绘多少钱？")
+    agent.rows = [
+        {**r, "unit_price": 248, "answer": "拉坯体验课每人 248 元。"} if r["title"] == "拉坯体验课" else r
+        for r in agent.rows
+    ]
+    result = ask(agent, "这两门分别多少钱？")
+    assert set(result.sources) == {"拉坯体验课", "釉下彩绘课"}
+    assert "拉坯体验课每人 248 元" in result.reply and "釉下彩绘课每人 128 元" in result.reply
+    assert "228" not in result.reply and result.calls == 0
+
+
+def test_price_and_availability_are_answered_independently_without_llm(agent):
+    create = cloud_fixture(agent)
+    result = ask(agent, "拉坯多少钱，周六还有空位吗？")
+    assert result.sources == ["拉坯体验课"]
+    assert "每人 228 元" in result.reply and "看不到实时余位" in result.reply
+    create.assert_not_called()
+
+def test_planner_cannot_replace_opening_time_with_price(agent):
+    from src.agent.knowledge import Plan, resolve
+
+    def wrong_plan(text, history, rows):
+        return Plan("拉坯多少钱？", ("课程费用",), "answer")
+
+    plan = resolve(agent.rows, "我不是问价格，我问拉坯几点开课？", [], wrong_plan)
+    assert "课程费用" not in plan.titles and "拉坯体验课" in plan.titles

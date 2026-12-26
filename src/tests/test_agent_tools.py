@@ -204,3 +204,15 @@ def test_handle_still_blocks_price_not_backed_by_tool_result(agent, cfg):
     assert decision.status == "review"
     assert "事实需复核" in decision.intent
     assert decision.reply == cfg.handoff_reply
+
+
+def test_tool_query_numbers_are_not_evidence(agent, cfg):
+    model = _tool_model(
+        cfg,
+        response('{"query":"适合约会吗？","titles":[],"mode":"consult"}'),
+        response("", stop="tool_calls", tools=[tool_call("search_knowledge", {"query": "99 元"})]),
+        response('{"intent":"报价","reply":"双人只要 99 元。"}'),
+    )
+    agent.generate = model
+    decision = agent.handle(Event("echo", A, "适合约会吗？"), demo=True)
+    assert decision.status == "review" and "99" not in decision.reply

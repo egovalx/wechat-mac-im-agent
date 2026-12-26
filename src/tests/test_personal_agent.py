@@ -470,6 +470,21 @@ def test_replaying_the_same_tail_does_not_duplicate_a_reply(agent):
     assert len(agent.memory.context(A, 5)[1]) == 1
 
 
+def test_old_tail_fingerprint_is_a_new_message_once_newer_turns_exist(agent):
+    first = Monitor(agent)
+    first.selected = (A, 1)
+    assert first.step(frame("你好")).status == "draft"
+    event = agent.memory.db.execute("SELECT event FROM turns ORDER BY id DESC LIMIT 1").fetchone()[0]
+
+    # 这条指纹还是最近一条 turn 时，重放照样拦
+    assert agent.handle(Event(event, A, "你好"), demo=True).intent == "重复消息"
+
+    # 后来又聊了别的 → 旧指纹不再是最近一条：清空聊天记录后再发同样的「你好」应作为新消息回复
+    assert agent.handle(Event("newer", A, "在吗"), demo=True).status == "demo"
+    again = agent.handle(Event(event, A, "你好"), demo=True)
+    assert again.intent != "重复消息" and again.status == "demo"
+
+
 def test_explicit_system_questions_use_authorized_tool_executor(agent):
     calls = []
 
@@ -692,6 +707,20 @@ def test_composer_crop_excludes_toolbar_and_message_area():
     plain = Image.new("RGB", (2326, 1512), (250, 250, 250))
     fallback = _composer_crop(plain, divider_x=None, scale=2.0)
     assert fallback.size == (2320 - round(2326 * 0.262), 1412 - 1232)
+
+
+def test_composer_crop_ignores_long_green_bubble_rows():
+    """微信绿色气泡（RGB 176,240,167，灰度≈212）落在边框灰度带内；长气泡不能被当成输入框顶边。"""
+    from PIL import Image, ImageDraw
+    from src.agent.sender import _composer_crop
+
+    image = Image.new("RGB", (2326, 1512), (250, 250, 250))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((650, 850, 2000, 960), fill=(176, 240, 167))  # 上方一条很长的绿色气泡（覆盖 80% 宽）
+    draw.line((606, 1225, 2320, 1226), fill=(223, 223, 223), width=2)  # 输入框顶边框
+    crop = _composer_crop(image, divider_x=600, scale=2.0)
+    assert 178 <= crop.size[1] <= 185  # 顶边仍是输入框边框，不是上方气泡
+    assert (176, 240, 167) not in crop.getdata()
 
 
 def test_composer_ocr_filters_placeholder_hint_but_keeps_real_text():

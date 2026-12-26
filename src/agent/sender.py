@@ -22,8 +22,12 @@ _logger = logging.getLogger("src.message_sender")
 # - 输入框顶边是横跨聊天区的一条 1pt 灰色边框线，按行覆盖率检测；检测不到时按固定高度退回。
 _COMPOSER_TOOLBAR_PT = 50
 _COMPOSER_FALLBACK_TOP_PT = 140
-_COMPOSER_BORDER_COVERAGE = 0.72
+_COMPOSER_BORDER_COVERAGE = 0.85
 _COMPOSER_BORDER_GRAY = (205, 242)  # 浅色主题下边框灰度（输入框内背景约 250）
+# 微信绿色气泡（RGB 176,240,167，灰度≈212）也落在边框灰度带里；一条长气泡某一行能盖住 70%+ 宽度，
+# 只看灰度会把气泡行误当成输入框顶边（裁剪带上整段聊天记录，OCR 回读 = 上一条气泡 + 新输入 → 停止发送）。
+# 边框线是中性灰（R≈G≈B），气泡带明显色相，用色差把气泡排除掉。
+_COMPOSER_BORDER_MAX_CHROMA = 24
 
 # 空输入框（点过/聚焦后）会显示浅灰占位提示「长按鼠标 语音输入」，OCR 会把它读出来，
 # 不能当成已输入的草稿；按文字和下笔灰度两道过滤（真实输入文字是深色笔画，灰度 < 120）。
@@ -162,11 +166,14 @@ def _composer_crop(image, divider_x: int | None, scale: float):
 
     top = None
     gray = np.asarray(image.convert("L"), dtype=np.int16)
+    rgb = np.asarray(image.convert("RGB"), dtype=np.int16)
+    neutral = (rgb.max(axis=2) - rgb.min(axis=2)) <= _COMPOSER_BORDER_MAX_CHROMA
     span_left = min(right - 1, left + round(20 * scale))
     low, high = _COMPOSER_BORDER_GRAY
     for y in range(round(height * 0.35), bottom):
         row = gray[y, span_left:right]
-        if row.size and ((row >= low) & (row <= high)).mean() >= _COMPOSER_BORDER_COVERAGE:
+        tint = neutral[y, span_left:right]
+        if row.size and ((row >= low) & (row <= high) & tint).mean() >= _COMPOSER_BORDER_COVERAGE:
             top = y + round(2 * scale)
             break
     if top is None or top >= bottom - round(20 * scale):

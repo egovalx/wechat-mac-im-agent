@@ -433,7 +433,7 @@ dialog::backdrop{background:#091d2644}
 #popBody .avatar{height:32px;width:32px}
 
 /* Knowledge Upload & Management Studio Modal */
-dialog.kb-modal{width:min(760px,94vw);max-height:88dvh;padding:18px 20px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+dialog.kb-modal{width:min(760px,94vw);height:min(720px,86dvh);max-height:88dvh;padding:18px 20px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
 dialog.kb-modal:not([open]){display:none}
 .kb-modal-head{flex:none}
 .kb-title-wrap{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -441,7 +441,7 @@ dialog.kb-modal:not([open]){display:none}
 .kb-engine-pill.offline{background:#f1f3f2;color:#5d6c66}
 .kb-modal-tabs{margin:0;flex:none}
 .kb-modal-tabs button{flex:1;width:auto;height:34px;font-size:13px}
-.kb-pane{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1;overflow-y:auto;padding-right:2px}
+.kb-pane{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1 1 auto;overflow-y:auto;padding-right:2px}
 .kb-drop{
   display:flex;align-items:center;gap:14px;padding:16px 18px;border:1.5px dashed #b9cec5;border-radius:10px;
   background:#f7fbf9;cursor:pointer;transition:border-color .14s,background-color .14s;

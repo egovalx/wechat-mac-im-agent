@@ -13,7 +13,8 @@ connection to data/agent/mirror.db.
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .knowledge import compact, local_plan
+from .knowledge import compact, current_question, resolve
+from .memory import masked_facts, sensitive_text
 from .whitelist import contact_key
 
 
@@ -47,13 +48,13 @@ def _int(value: Any, default: int, low: int, high: int) -> int:
 def _search_knowledge(agent):
     def run(args: dict) -> dict:
         query = str(args.get("query") or "").strip()
-        if not query:
-            return {"error": "query 不能为空"}
+        if not query or len(query) > 500:
+            return {"error": "query 须为 1 到 500 个字符"}
         top_k = _int(args.get("top_k"), 5, 1, 10)
-        plan = local_plan(agent.rows, query, [])
+        plan = resolve(agent.rows, query, [])
         titles = list(plan.titles)
-        if not titles:
-            key = compact(query)
+        if not titles and plan.mode == "chat":
+            key = current_question(query)
             scored: list[tuple[int, str]] = []
             for row in agent.rows:
                 terms = [*row.get("keywords", []), row.get("title", ""), row.get("question", "")]
@@ -85,8 +86,11 @@ def _get_contact_memory(agent, chat: str):
         facts, turns = agent.memory.context(chat, limit)
         return {
             "chat": chat,
-            "facts": facts,
-            "turns": [{"question": q, "answer": a} for q, a in turns],
+            "facts": masked_facts(facts),
+            "turns": [
+                {"question": q, "answer": a}
+                for q, a in turns if not sensitive_text(q) and not sensitive_text(a)
+            ],
         }
 
     return run

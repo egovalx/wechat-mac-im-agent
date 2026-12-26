@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-from .knowledge import compact, validate_rows
+from .knowledge import compact, measurements, validate_rows
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_DOCX_XML_BYTES = 10 * 1024 * 1024  # 10 MB uncompressed XML guard
@@ -372,7 +372,7 @@ def structure_offline(text: str, *, existing_titles: set[str] | tuple[str, ...] 
     return validate_rows(rows)
 
 
-def sanitize_llm_rows(raw_rows: list, *, existing_titles: set[str] | tuple[str, ...] = ()) -> list[dict]:
+def sanitize_llm_rows(raw_rows: list, *, existing_titles: set[str] | tuple[str, ...] = (), source: str = "") -> list[dict]:
     if not isinstance(raw_rows, list) or not raw_rows:
         raise ValueError("模型未返回有效知识条目")
     used = set(existing_titles)
@@ -383,6 +383,12 @@ def sanitize_llm_rows(raw_rows: list, *, existing_titles: set[str] | tuple[str, 
         answer = str(item.get("answer") or "").strip()
         raw_title = str(item.get("title") or "").strip()
         if not answer or not raw_title:
+            continue
+        excerpt = str(item.get("source_excerpt") or "").strip()
+        if source and excerpt and compact(excerpt) not in compact(source):
+            continue
+        evidence = excerpt or source
+        if source and measurements(answer) - measurements(evidence):
             continue
         title = _unique_title(raw_title, used)
         question = str(item.get("question") or "").strip() or f"关于{title}的说明是什么"
@@ -400,6 +406,11 @@ def sanitize_llm_rows(raw_rows: list, *, existing_titles: set[str] | tuple[str, 
             "keywords": list(dict.fromkeys(keywords))[:12],
             "answer": answer,
         }
+        if excerpt and source:
+            row["source_excerpt"] = excerpt
+        subject = str(item.get("subject") or "").strip()
+        if subject and source and compact(subject) in compact(evidence):
+            row["subject"] = subject
         raw_topic = item.get("topic")
         if isinstance(raw_topic, list):
             topics = [str(t).strip() for t in raw_topic if isinstance(t, str) and str(t).strip()]
@@ -411,10 +422,12 @@ def sanitize_llm_rows(raw_rows: list, *, existing_titles: set[str] | tuple[str, 
             if unavail:
                 row["unavailable"] = list(dict.fromkeys(unavail))[:12]
         price = item.get("unit_price")
-        if type(price) is int and price > 0:
+        if type(price) is int and price > 0 and (not source or (str(price), "元") in measurements(evidence)):
             row["unit_price"] = price
         if item.get("verbatim") is True:
             row["verbatim"] = True
+            if excerpt and source:
+                row["answer"] = excerpt
         cleaned.append(row)
     if not cleaned:
         raise ValueError("模型返回条目均缺少有效标题或内容")
@@ -427,7 +440,7 @@ def _chunk_text(text: str, limit: int = 3200) -> list[str]:
     chunks: list[str] = []
     buf: list[str] = []
     size = 0
-    for para in text.split("\n\n"):
+    for para in re.split(r"\n\s*\n|\n(?=\s*(?:#{1,6}\s|【[^】\n]+】|\|))", text):
         para = para.strip()
         if not para:
             continue
@@ -435,8 +448,13 @@ def _chunk_text(text: str, limit: int = 3200) -> list[str]:
             if buf:
                 chunks.append("\n\n".join(buf))
                 buf, size = [], 0
-            for start in range(0, len(para), limit):
-                chunks.append(para[start : start + limit])
+            while len(para) > limit:
+                boundary = max(para.rfind(mark, limit // 2, limit) for mark in ("\n", "。", "；", "！", "？"))
+                boundary = boundary + 1 if boundary >= 0 else limit
+                chunks.append(para[:boundary])
+                para = para[boundary:].lstrip()
+            if para:
+                chunks.append(para)
             continue
         if size + len(para) + 2 > limit and buf:
             chunks.append("\n\n".join(buf))
@@ -466,6 +484,8 @@ def structure_with_llm(text: str, model, *, existing_titles: set[str] | tuple[st
         "keywords（4-10个贴合用户真实口语问法的检索词数组，避免过宽单字/泛词如『几点』『在哪』）、"
         "topic（可选，2-5个核心主题词数组）、"
         "answer（忠实于原文、简洁自然的中文标准回复，金额/时间/人数统一用阿拉伯数字）、"
+        "source_excerpt（逐字复制支持本条答案的连续原文，包含适用条件和例外）、"
+        "subject（可选，原文中明确适用的课程名或商品名）、"
         "unit_price（可选，仅当条目是明确按人/按位计费的课程或商品单价如『每人228元』时填写整数；满减门槛、开票金额门槛、押金或加烧费绝不要填 unit_price，应直接省略）、"
         "verbatim（可选，仅当涉及预约方式、工期起算、退款/免责/售后等严禁改写的条款时设为 true）。"
         "每个独立主题拆为一条，不要把互不相关的内容揉成一大段。"
@@ -479,7 +499,10 @@ def structure_with_llm(text: str, model, *, existing_titles: set[str] | tuple[st
             "待整理文案": chunk,
         }
         parsed = model._json(prompt, payload, max_tokens=4096)
-        chunk_rows = sanitize_llm_rows(parsed.get("rows"), existing_titles=used)
+        try:
+            chunk_rows = sanitize_llm_rows(parsed.get("rows"), existing_titles=used, source=chunk)
+        except ValueError:
+            continue
         for row in chunk_rows:
             used.add(row["title"])
             all_rows.append(row)
@@ -532,4 +555,13 @@ def merge_rows(current: list[dict], incoming: list[dict], mode: str = "append") 
             index[row["title"]] = len(merged)
             merged.append(dict(row))
             added += 1
+    prices = {}
+    for row in merged:
+        subject = compact(row.get("subject", ""))
+        price = row.get("unit_price")
+        if not subject or price is None:
+            continue
+        if subject in prices and prices[subject] != price:
+            raise ValueError(f"「{row['subject']}」有不同的每人单价，请更新现有条目或替换资料后再导入")
+        prices[subject] = price
     return validate_rows(merged), {"added": added, "updated": updated, "total": len(merged)}

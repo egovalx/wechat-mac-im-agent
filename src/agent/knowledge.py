@@ -21,6 +21,8 @@ def validate_rows(rows):
         and isinstance(row.get("unavailable", []), list)
         and isinstance(row.get("duration", ""), str)
         and isinstance(row.get("question", ""), str)
+        and isinstance(row.get("subject", ""), str)
+        and isinstance(row.get("source_excerpt", ""), str)
         and isinstance(row.get("verbatim", False), bool)
         and all(
             isinstance(s, str) and s.strip()
@@ -52,6 +54,7 @@ class Plan:
     query: str
     titles: tuple[str, ...] = ()
     mode: str = "answer"
+    local_reply: str = ""
 
 
 def clock(text):
@@ -99,7 +102,7 @@ def estimate(rows, titles, text, history):
 
 
 def current_question(text):
-    cleaned = re.sub(r"(?:我?不是问|不问|不关心|先不说|别说)[^，,。？！\n]*[，,。？！\n]", "", compact(text))
+    cleaned = re.sub(r"(?:我?不是问|不问|不关心|先不说|别说)[^,。?!]*[,。?!]", "", compact(text.replace("\n", "。")))
     # Strip negated availability background such as "我工作日没空，周六有课吗？"
     return re.sub(
         r"(?:我?平时|工作日|周一到周五|周一至周五|周[一二三四五])(?:都)?(?:没空|没时间|上不了|去不了|不行|没法去|要上班)[^，,。？！\n]*[，,。？！\n]?",
@@ -113,7 +116,7 @@ OUT_OF_SCOPE_RE = re.compile(
 )
 
 HARD_MISSING_FACT_RE = re.compile(
-    r"余位|空位|有位|还有位|名额|剩几|还剩|满了|还有空|"
+    r"余位|空位|有位|还有位|名额|剩几|还剩|满了|还有空|还有课吗|还有课没|还能约吗|还能报吗|还能报名吗|能约上吗|报满|满员|"
     r"退费|退款|退钱|能退|退多少|取消|"
     r"停车|车位|"
     r"打折|优惠|折扣|团购|学生价|半价|会员价|便宜点|少算|抹零|"
@@ -131,8 +134,29 @@ def business_overview(rows) -> list[str]:
 PURE_CHAT_RE = re.compile(
     r"^(?:你好|您好|在吗|在不在|哈喽|hello|hi|早安|早上好|下午好|晚上好|晚安|"
     r"谢谢|多谢|感谢|辛苦了|好的|好哒|好嘞|收到|明白|了解|知道了|嗯+|哦+|ok|好的谢谢|谢谢啦|不客气|"
-    r"拜拜|再见|哈哈+|呵呵+|嘿嘿+)[!！。.,，~～?？]*$"
+    r"拜拜|再见|哈哈+|呵呵+|嘿嘿+)[呀啊呢哇啦]*[!！。.,，~～?？]*$"
 )
+
+# 极短确认词（「需要」「可以」「是的」）没有自己的问题：planner 会带着历史把它改写成上一个问题
+# （真机：「需要我帮你登记收件信息吗」→ 回「需要」→ 被改写成「作品从制作到烧好需要多久？」→ 答 10~14 天），
+# 识别不了在确认什么就直接澄清，不交给 planner。
+SHORT_ACK_RE = re.compile(
+    r"^(?:需要|要|可以|可以的|行|嗯+|哦+|是的|对的?|对)[!！。.,，~～]*$"
+)
+
+# 带称呼的寒暄（「美女，你在吗」「老板你好」「谢谢老师」）：整句由招呼词/称呼词拼成、没夹带业务问题。
+# 之前只认整句「你好/在吗」，真机「美女，你在吗」没被拦住，planner 带着历史把它改写成了
+# 「我的地址是什么」→ 指代不明澄清，答得莫名其妙。
+CHAT_WORD_RE = re.compile(
+    r"^(?:美女|帅哥|老板|亲+|老师|小姐姐|小哥哥|你好|您好|在吗|在不在|在嘛|你在吗|哈喽|hello|hi|"
+    r"早安|早上好|下午好|晚上好|晚安|谢谢|多谢|感谢|辛苦了|好的|好哒|好嘞|收到|明白|了解|知道了|"
+    r"嗯+|哦+|ok|拜拜|再见|哈哈+|呵呵+|嘿嘿+|呀|啊|呢|哇|啦)+$"
+)
+
+
+def is_pure_chat(text):
+    parts = [p for p in re.split(r"[\s，,。.!！~～?？、]+", text or "") if p]
+    return bool(parts) and all(CHAT_WORD_RE.match(p) for p in parts)
 
 MEMORY_RECALL_RE = re.compile(
     r"刚才问|刚刚问|之前问|前面问|上[一]?[次句轮条]问|问了什?么|问过什?么|聊了什?么|聊过什?么|"
@@ -196,21 +220,223 @@ def _stem_fallback_titles(rows, query: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(title for _, _, title in scored[:3]))
 
 
+def _shares_words(original, rewritten):
+    """原句和 planner 改写句有没有至少一个两字片段重合（防带历史改写跑偏）。"""
+    a, b = compact(original), compact(rewritten)
+    if len(a) < 2 or len(b) < 2:
+        return True
+    return any(a[i : i + 2] in b for i in range(len(a) - 1))
+
+
+# 省略主语的追问：planner 带着很长的历史偶尔还是改写不出来，原样判 clarify。
+# 不枚举具体问法（多少钱/学费/多贵/多久/几点…都算），只要求原句没点名课程 + 带疑问/属性信号；
+# 用最近已答内容里出现过的课程名补全，仍不明确就沿用澄清结果。
+ELLIPSIS_ASK_RE = re.compile(r"[?？]|多少|几|多(?:久|长|贵|钱)|什么|啥|怎|哪|吗|贵|便宜|价格|费用|收费|钱|时间")
+PRICE_ASK_RE = re.compile(r"多少钱|多贵|一节(?:课)?多少|多少(?:块|元|钱)|价格|报价|学费|总价|单价|人均|每人|收费|费用|得花多少|一共多少|合计多少")
+AVAILABILITY_ASK_RE = re.compile(r"余位|空位|还有位|名额|剩几|还剩|满员|报满|满了|还有空|还能(?:约|报)")
+AVAILABILITY_REPLY = "我这里看不到实时余位，需要向老师确认一下。"
+FIELD_PATTERNS = {
+    "price": PRICE_ASK_RE,
+    "schedule": re.compile(r"几点(?:开课|上课|开始)|(?:哪天|什么时候|什么时间)(?:开课|上课)|开课时间|排课|有课"),
+    "duration": re.compile(r"多久|多长时间|几小时|时长|几天"),
+}
+SUBJECT_STOPWORDS = {
+    "周末", "体验课", "陶艺课", "课程", "费用", "价格", "收费", "时间", "地址", "作品",
+    "成品", "烧好", "烧制", "自取", "快递", "老师", "课程费用", "作品领取",
+}
+TIME_TERM_RE = re.compile(r"^(?:(?:周|星期|礼拜)[一二三四五六日天]|每天|平时|工作日|上午|下午|中午|晚上|早上|\d+点)$")
+
+
+def _subject_terms(row):
+    for term in [row.get("subject", ""), row.get("title", ""), *row.get("topic", [])]:
+        term = compact(term)
+        if (
+            2 <= len(term) <= 8
+            and term not in SUBJECT_STOPWORDS
+            and not TIME_TERM_RE.match(term)
+        ):
+            yield term
+
+
+def _has_explicit_subject(rows, text):
+    """原句自己是否已经点名某门课/项目（手捏陶、拉坯、彩绘、周末陶艺课…）。"""
+    q = compact(text)
+    return any(term in q for row in rows for term in _subject_terms(row))
+
+
+def recent_subject(rows, history):
+    """最近一轮问答里唯一对应到知识库的课程/项目名（手捏陶体验课）；同时提到多门课或没提到就返回空。"""
+    last = next(((q, a) for q, a in reversed(history[-2:]) if a and not is_pure_chat(q)), None)
+    if last is None:
+        return ""
+    q, a = last
+    haystack = compact(f"{q} {a}")
+    terms = {term for row in rows for term in _subject_terms(row) if term in haystack}
+    if not terms:
+        return ""
+    longest = max(terms, key=len)
+    # 同一门课的长短写法（手捏陶 / 手捏陶体验课）归并；出现两门课（手捏陶 + 拉坯）说明指代不明，不猜
+    return longest if all(t in longest or longest in t for t in terms) else ""
+
+
+def _priced_rows(rows, text):
+    query = compact(text)
+    return [
+        row for row in rows if "unit_price" in row
+        and any(term in query for term in _subject_terms(row))
+    ]
+
+
+def _local_comparison(rows, text, history):
+    if not PRICE_ASK_RE.search(text) or not re.search(r"分别|各自|各多少钱", text):
+        return None
+    matches = _priced_rows(rows, text)
+    if not matches and re.search(r"这两门|那两门|这两种|它们", text):
+        recent = "。".join(f"{q}。{a}" for q, a in history[-2:] if a)
+        matches = _priced_rows(rows, recent)
+        if len(matches) != 2:
+            matches = []
+    if len(matches) < 2:
+        return Plan(text, mode="clarify")
+    subjects = [r.get("subject", r["title"]) for r in matches]
+    if len(set(subjects)) != len(subjects):
+        return Plan(text, mode="missing")
+    people = count(text)
+    replies = []
+    for row, subject in zip(matches, subjects):
+        amount = row["unit_price"]
+        reply = f"{subject}每人 {amount} 元"
+        if people and people > 1 and not re.search(r"人均|单价|每人", text):
+            reply += f"，{people} 人共 {people * amount} 元"
+        replies.append(reply)
+    return Plan(text, tuple(r["title"] for r in matches), local_reply="。".join(replies) + "。")
+
+
+def _local_availability(rows, text, history):
+    if not AVAILABILITY_ASK_RE.search(text):
+        return None
+    parts = re.split(r"[,。!?]+|(?:以及|另外|还有就是|顺便)", text)
+    known = [part for part in parts if part and not AVAILABILITY_ASK_RE.search(part)]
+    if len(known) == 1 and PRICE_ASK_RE.search(known[0]) and not any(
+        compact(term) in known[0] for row in rows for term in row.get("unavailable", [])
+    ):
+        price_plan = local_plan(rows, known[0], history)
+        prices = [r for r in rows if r["title"] in price_plan.titles and "unit_price" in r]
+        if len(prices) == 1:
+            row = prices[0]
+            subjects = _priced_rows(rows, known[0])
+            if len(subjects) == 1 and subjects[0]["title"] == row["title"]:
+                quote = estimate(rows, (row["title"],), known[0], [])
+                if not quote:
+                    quote = f"每人 {row['unit_price']} 元。"
+                reply = f"{row.get('subject', row['title'])}{quote}{AVAILABILITY_REPLY}"
+                return Plan(text, (row["title"],), local_reply=reply)
+    return Plan(text, mode="missing", local_reply=AVAILABILITY_REPLY)
+
+
+def _rewrite_changes_fields(original, rewritten):
+    requested = {field for field, pattern in FIELD_PATTERNS.items() if pattern.search(original)}
+    rewritten_fields = {field for field, pattern in FIELD_PATTERNS.items() if pattern.search(rewritten)}
+    if requested and not requested.issubset(rewritten_fields):
+        return True
+    if "price" in rewritten_fields and "price" not in requested and requested:
+        return True
+    return bool(count(original) and count(rewritten) != count(original))
+
+
 def resolve(rows, text, history, planner=None):
     from .memory import learn
 
     query = current_question(text)
     compact_text = compact(text)
     # Pure memory/history recall ("我刚才问了什么"/"我叫什么") must stay in chat mode so history is preserved
-    if MEMORY_RECALL_RE.search(compact_text):
+    if MEMORY_RECALL_RE.search(compact_text) and not any(
+        pattern.search(part)
+        for part in re.split(r"[,。!?]", query)
+        if not MEMORY_RECALL_RE.search(part)
+        for pattern in FIELD_PATTERNS.values()
+    ):
         return Plan(text.strip(), (), "chat")
+    # Pure greeting/thanks must stay chat without asking the planner: with a busy history qwen rewrote 「你好」 into an
+    # old price question (「两个人参加手捏陶体验课一共多少钱」→ 336 元) and the fact check turned it into 事实需复核.
+    if PURE_CHAT_RE.match(compact_text) or is_pure_chat(text):
+        return Plan(text.strip(), (), "chat")
+    if SHORT_ACK_RE.match(compact_text):
+        return Plan(text.strip(), (), "clarify")
+    scoped_plan = _local_availability(rows, query, history) or _local_comparison(rows, query, history)
+    if scoped_plan:
+        return scoped_plan
+    if PRICE_ASK_RE.search(query) and re.search(r"这个|那个|前面那个|^那", query) and not _priced_rows(rows, query):
+        recent = next(((q, a) for q, a in reversed(history[-2:]) if a and not is_pure_chat(q)), None)
+        if recent and len(_priced_rows(rows, "。".join(recent))) > 1:
+            return Plan(text, mode="clarify")
     # Pure preference/name setting ("以后要叫我小满") with no business question stays in chat mode
     if learn(text) and not _has_direct_kb_signal(rows, query) and not _stem_fallback_titles(rows, query):
         return Plan(text.strip(), (), "chat")
     if any(compact(term) in query for row in rows for term in row.get("unavailable", [])):
         return Plan(query, mode="missing")
     if planner:
-        plan = planner(text, history, rows)
+        # The model receives the original question and only the recent turns used for reference resolution.
+        plan = planner(text, history[-2:], rows)
+        rewritten = current_question(plan.query)
+        if plan.mode == "answer" and _rewrite_changes_fields(query, rewritten):
+            return local_plan(rows, query, history)
+        if plan.mode == "answer" and PRICE_ASK_RE.search(query) and not re.search(r"包含|包括|加烧|改期|退款", query):
+            subject_text = query
+            if not _priced_rows(rows, query) and re.search(r"^(?:那|这个|那个)|一节(?:课)?多少", query):
+                subject_text = recent_subject(rows, history) or query
+            subjects = _priced_rows(rows, subject_text)
+            selected_prices = [r for r in rows if "unit_price" in r and r["title"] in plan.titles]
+            if len(subjects) == 1 and selected_prices and subjects != selected_prices:
+                allowed_title = subjects[0]["title"]
+                wrong_titles = {r["title"] for r in selected_prices}
+                titles = tuple(dict.fromkeys(allowed_title if t in wrong_titles else t for t in plan.titles))
+                plan = Plan(text, titles)
+        # 防"改写幻觉"：planner 带着历史把原句改写成毫不相干的问题（「你好」→「两个人多少钱」、「美女，你在吗」→「我的地址是什么」）。
+        # 原句与改写句没有任何两字片段重合、原句也没有指代词时，不采信这次改写，改用本地匹配。
+        if plan.query and not _shares_words(text, plan.query) and not re.search(
+            "这个|那个|这些|那些|它|它们|这种|那种|这样|那样|上次|刚才|前面|上面|那|呢", text
+        ):
+            return local_plan(rows, query, history)
+        # 省略主语的追问被 planner 原样判成 clarify（「一节课多少钱」「学费多少」「多贵」）：
+        # 原句自己没点名课程 → 用上一轮聊到的课程名补全；本地词表能唯一命中就直接答，否则带主语再问一次 planner。
+        if plan.mode == "clarify" and not _has_explicit_subject(rows, text) and ELLIPSIS_ASK_RE.search(text):
+            subject = recent_subject(rows, history)
+            if subject:
+                prices = _priced_rows(rows, subject) if PRICE_ASK_RE.search(query) else []
+                if len(prices) == 1:
+                    return Plan(f"{subject} {text}", (prices[0]["title"],))
+                recovered = local_plan(rows, f"{subject} {text}", history)
+                if recovered.mode == "answer" and len(recovered.titles) == 1:
+                    return recovered
+        # 问「多久能拿 / 要多久」这类时长问题：模型偶尔会把「作品领取」和「作品烧制周期」一起勾上，
+        # 只要标题里有自证是时长条目的（duration == title），就只保留时长条目。
+        if (
+            plan.mode == "answer"
+            and len(plan.titles) > 1
+            and re.search("多久|多长时间|几小时|时长|几天|什么时候", plan.query or query)
+            and not any(pattern.search(query) for field, pattern in FIELD_PATTERNS.items() if field != "duration")
+        ):
+            by_title = {r["title"]: r for r in rows}
+            durations = [t for t in plan.titles if by_title.get(t, {}).get("duration") == t]
+            if durations:
+                plan = Plan(plan.query, tuple(durations), plan.mode)
+        # 复合问题「周末有课吗？然后两个人是多少钱」：planner 容易把三门课全勾上（多个 unit_price），
+        # estimate 要求恰好一个收费条目才算得出核算 → 模型自己硬算（398 元）→ 事实需复核 → 转人工。
+        # 问价但没点名 拉坯/彩绘 时，收成「周末陶艺课 + 课程费用」，让核算按 168 元/人算出总价。
+        if (
+            plan.mode == "answer"
+            and re.search("多少钱|价格|费用|收费|几块", query)
+            and not re.search("拉坯|彩绘|手绘|釉下", query)
+        ):
+            by_title = {r["title"]: r for r in rows}
+            priced = [t for t in plan.titles if "unit_price" in by_title.get(t, {})]
+            if len(priced) >= 2:
+                keep = [t for t in plan.titles if t not in priced]
+                for extra in ("周末陶艺课", "课程费用"):
+                    if extra in by_title and extra not in keep:
+                        keep.append(extra)
+                plan = Plan(plan.query, tuple(keep), plan.mode)
         if plan.mode == "missing" and not plan.titles:
             # Soft consultative/advisory questions ("情侣约会适合吗"/"送礼推荐") without hard missing-fact queries
             # should be answered warmly in consult mode instead of a robotic "不确定" template.

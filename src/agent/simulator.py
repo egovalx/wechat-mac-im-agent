@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import binascii
+import json
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from .knowledge import validate_rows
 from .memory import Memory
 from .monitor import Monitor
 from .sender import PrivateSender
-from .settings import Settings
+from .settings import ROOT, Settings
 from .whitelist import valid_private_contact
 
 ASSETS = Path(__file__).with_name("sim")
@@ -217,6 +218,11 @@ def simulator_app(*, llm=False, mirror=None):
     active_contacts: list[str] = list(default_contacts)
     recent_candidates: list[dict] = []
     live_sessions: set[TabSession] = set()
+    # In mirror mode the console edits become the persistent knowledge base so they survive restarts.
+    kb_file: Path | None = None
+    if mirror is not None:
+        configured = getattr(getattr(mirror, "cfg", None), "knowledge", None)
+        kb_file = Path(configured) if configured else ROOT / "private" / "knowledge.json"
 
     def broadcast_rows():
         snapshot = [dict(r) for r in active_rows]
@@ -224,6 +230,20 @@ def simulator_app(*, llm=False, mirror=None):
             mirror.set_rows(snapshot)
         for tab in list(live_sessions):
             tab.set_rows(snapshot)
+
+    def persist_rows(rows: list[dict]) -> str:
+        """Atomically save applied rows; returns the display path ('' outside mirror mode)."""
+        if kb_file is None:
+            return ""
+        validate_rows(rows)
+        kb_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = kb_file.with_name(kb_file.name + ".tmp")
+        tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(kb_file)
+        try:
+            return kb_file.relative_to(ROOT).as_posix()
+        except ValueError:
+            return str(kb_file)
 
     def broadcast_contacts():
         snapshot = list(active_contacts)
@@ -331,9 +351,13 @@ def simulator_app(*, llm=False, mirror=None):
             merged, stats = merge_rows(active_rows, req.rows, mode=req.mode)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
+        try:
+            saved = persist_rows(merged)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(500, f"知识库保存失败：{exc}") from None
         active_rows = merged
         broadcast_rows()
-        return {"ok": True, **stats, "rows": [dict(r) for r in active_rows]}
+        return {"ok": True, **stats, "rows": [dict(r) for r in active_rows], "saved": saved}
 
     @app.post("/knowledge/reset")
     def kb_reset():

@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.agent.engine import Agent, Event, LanguageModel, offline
-from src.agent.ingest import extract_docx_text, extract_file, merge_rows, structure_offline, structure_with_llm
+from src.agent.ingest import extract_docx_text, extract_file, merge_rows, sanitize_llm_rows, structure_offline, structure_with_llm
 from src.agent.memory import Memory
 from src.agent.settings import Settings
 from src.agent.simulator import simulator_app
@@ -94,7 +94,7 @@ def test_cloud_llm_structuring_with_higher_token_budget():
         choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=f"<think>整理</think>\n{payload}"))],
         usage=SimpleNamespace(total_tokens=980),
     )
-    rows = structure_with_llm("满500可以开发票，需要提供抬头税号邮箱", model, existing_titles={"课程费用"})
+    rows = structure_with_llm("消费满 500 元可开具增值税电子普通发票，需提供抬头、税号和邮箱。", model, existing_titles={"课程费用"})
     assert len(rows) == 1 and rows[0]["title"] == "企业发票说明" and rows[0]["verbatim"] is True
     assert model.client.chat.completions.create.call_args.kwargs["max_tokens"] >= 4096
 
@@ -120,6 +120,24 @@ def test_merge_rows_prunes_superseded_unavailable_and_enables_retrieval():
     wifi = agent.handle(Event("3", "林晓", "店内无线网密码是多少？"), demo=True)
     assert wifi.mode == "answer" and wifi.sources == ["无线网络"] and "QingHe-Studio" in wifi.reply
     mem.db.close()
+
+
+def test_import_rejects_unsupported_numbers_and_keeps_verified_source():
+    original = "拉坯体验课每人 228 元，周六开课。"
+    row = {
+        "title": "拉坯收费",
+        "keywords": ["拉坯"],
+        "subject": "拉坯体验课",
+        "answer": original,
+        "source_excerpt": original,
+        "unit_price": 228,
+    }
+    stored = sanitize_llm_rows([row], source=original)[0]
+    assert stored["source_excerpt"] == original and stored["subject"] == row["subject"]
+    with pytest.raises(ValueError, match="缺少有效"):
+        sanitize_llm_rows([{**row, "answer": "每人 99 元。"}], source=original)
+    with pytest.raises(ValueError, match="不同的每人单价"):
+        merge_rows([stored], [{**stored, "title": "拉坯新价", "unit_price": 248}])
 
 
 def test_simulator_kb_upload_endpoints_and_csrf_guard():
@@ -152,3 +170,71 @@ def test_simulator_kb_upload_endpoints_and_csrf_guard():
         reset = client.post("/knowledge/reset", json={}, headers=HEADERS)
         assert reset.status_code == 200
         assert not any(r["title"] == "免费茶水" for r in client.get("/knowledge").json())
+
+
+def test_mirror_mode_kb_apply_persists_and_reloads_on_restart(tmp_path, monkeypatch):
+    import src.agent.mirror as mirror_module
+    import src.agent.simulator as simulator_module
+    from src.agent.knowledge import knowledge as load_rows
+    from src.agent.mirror import MirrorBridge
+    from src.agent.whitelist import WhitelistStore
+
+    demo_path = Settings.load(demo=True, isolated=True).knowledge
+    demo_rows = load_rows(demo_path)
+    monkeypatch.setattr(simulator_module, "ROOT", tmp_path)
+    monkeypatch.setattr(mirror_module, "ROOT", tmp_path)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "agent_demo.json").write_text(demo_path.read_text("utf-8"), encoding="utf-8")
+
+    class StubMirror:
+        model = None
+        cfg = SimpleNamespace(knowledge=None)  # .env 没配 AGENT_KNOWLEDGE
+
+        def __init__(self):
+            self.agent = SimpleNamespace(rows=[dict(r) for r in demo_rows])
+            self.updated: list[dict] = []
+
+        def set_rows(self, rows):
+            self.updated = rows
+
+    cfg = replace(Settings.load(demo=True, isolated=True), knowledge=None)
+    wl = WhitelistStore(tmp_path / "wl.json", seed={"林晓"})
+    # 没上传过：仍回退到 22 条示例知识库
+    before = MirrorBridge(cfg, whitelist=wl, memory=Memory(":memory:"))
+    assert len(before.agent.rows) == len(demo_rows)
+    before.memory.db.close()
+
+    stub = StubMirror()
+    with TestClient(simulator_app(mirror=stub), base_url=HOST) as client:
+        assert client.get("/mode").json()["mirror"] is True
+        parsed = client.post(
+            "/knowledge/parse",
+            json={"text": "【免费停车】店门口有 3 个免费车位，先到先得。"},
+            headers=HEADERS,
+        )
+        assert parsed.status_code == 200
+        applied = client.post(
+            "/knowledge/apply", json={"rows": parsed.json()["rows"], "mode": "append"}, headers=HEADERS
+        )
+        assert applied.status_code == 200
+        assert applied.json()["saved"] == "private/knowledge.json"
+        assert any(r["title"] == "免费停车" for r in client.get("/knowledge").json())
+
+    saved = tmp_path / "private" / "knowledge.json"
+    assert saved.exists()
+    stored = json.loads(saved.read_text("utf-8"))
+    assert any(r["title"] == "免费停车" for r in stored)
+    assert len(stub.updated) == len(stored) == len(demo_rows) + 1
+
+    # 重启（AGENT_KNOWLEDGE 为空）：优先加载控制台上传保存的知识库，而不是示例库
+    after = MirrorBridge(cfg, whitelist=wl, memory=Memory(":memory:"))
+    try:
+        assert any(r["title"] == "免费停车" for r in after.agent.rows)
+    finally:
+        after.memory.db.close()
+
+    # 示例模拟器（非 mirror）保持内存热更新，不落盘
+    with TestClient(simulator_app(), base_url=HOST) as client:
+        parsed = client.post("/knowledge/parse", json={"text": "【免费停车】店门口有 3 个免费车位。"}, headers=HEADERS)
+        res = client.post("/knowledge/apply", json={"rows": parsed.json()["rows"], "mode": "append"}, headers=HEADERS)
+        assert res.status_code == 200 and res.json()["saved"] == ""

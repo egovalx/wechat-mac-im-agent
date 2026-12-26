@@ -132,7 +132,8 @@ function lock(){
  $('#auto').disabled=running||offline||isMirror;
  $('#theme').disabled=running||offline;$('#open').disabled=connected;
  $('#run').lastChild.textContent=running?'测试中…':knowledgeSelected?'测知识库':'一键测试';
- $('#kbTab').disabled=$('#suiteTab').disabled=running||isMirror;
+ $('#kbTab').disabled=running;
+ $('#suiteTab').disabled=running||isMirror;
 }
 async function tick(force=false,reset=false){
  if(mode?.mirror)return;
@@ -163,7 +164,7 @@ function tab(suite,knowledge=false){
  lock();
 }
 $('#suiteTab').onclick=()=>tab(true);
-$('#kbTab').onclick=()=>tab(true,true);
+$('#kbTab').onclick=()=>{if(mode?.mirror){openKbDialog(true);}else{tab(true,true);}};
 $('#manualTab').onclick=()=>{if(!running)tab(false);};
 $('#once').onclick=()=>tick(true);
 $('#clear').onclick=()=>eventsBox.replaceChildren();
@@ -591,9 +592,10 @@ async function applyPreview(applyMode){
   try{
     const res=await kbApi('/knowledge/apply',{rows:previewRows,mode:applyMode});
     kbRows=res.rows;previewRows=[];renderPreview();syncKbBadges();
-    const summary=applyMode==='replace'
+    const summary=(applyMode==='replace'
       ?'已替换知识库，共 '+res.total+' 条并热更新生效！现在就可以回到「模拟来信」测试。'
-      :'已追加 '+res.added+' 条（更新 '+res.updated+' 条），当前共 '+res.total+' 条并热更新生效！';
+      :'已追加 '+res.added+' 条（更新 '+res.updated+' 条），当前共 '+res.total+' 条并热更新生效！')
+      +(res.saved?'（已保存到 '+res.saved+'，重启后仍然生效）':'');
     showKbNotice(summary);
     log('知识库',summary);
   }catch(err){showKbNotice(err.message,'err');}
@@ -624,13 +626,14 @@ $('#kbResetBtn').onclick=async()=>{
     log('知识库','已恢复默认示例知识库（'+kbRows.length+' 条）');
   }catch(err){alert(err.message);}
 };
-$('#viewKb').onclick=async()=>{
+async function openKbDialog(browse){
   try{kbRows=await kbApi('/knowledge');}
   catch{log('异常','读取知识库条目失败','red');return;}
   syncKbBadges();showKbNotice('');editingIndex=-1;$('#kbManualForm').hidden=true;
-  switchKbModalTab(false);
+  switchKbModalTab(Boolean(browse));
   $('#kbDialog').showModal();
-};
+}
+$('#viewKb').onclick=()=>openKbDialog(false);
 function applyMirrorModeUI(snap){
   mirrorLiveSend=Boolean(snap.live_send);
   mirrorLiveSwitch=Boolean(snap.live_switch);
