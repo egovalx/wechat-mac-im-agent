@@ -8,6 +8,8 @@
 
 > 根目录各启动脚本说明：`启动模拟微信.command`（离线模拟）、`启动云端模拟微信.command`（云端模拟）、`启动真机镜像模拟.command`（连接真机微信，界面内可切换安全镜像 / 真机自动回复）；`切换微信版本.command` 为原上游仓库 `run_bot.py` 遗留的历史快照脚本，与知回（`run_agent.py`）无关。
 
+面试材料包含 [操作演示原件（MOV，约 122 MB）](deliverables/zhihui-demo.mov) 和 [典型坏例及复现用例](deliverables/badcase-regressions.md)。
+
 ### 三种启动模式
 
 三个启动脚本对应不同的依赖和风险层级。它们共用 `Monitor → Agent → Knowledge → Memory` 核心链路，区别在于消息来源和回复是否接触真实微信。
@@ -19,6 +21,80 @@
 | 真机镜像 | `启动真机镜像模拟.command` 或 `run_agent.py mirror --windows --llm --provider qwen` | 只读抓取真实 Mac 微信 | 默认只落在模拟微信窗口 | 在不向真实微信发送的情况下验证 OCR、联系人识别、未读同步和整条链路 |
 
 真机镜像启动后默认处于“安全镜像”状态。控制台中的“真机自动回复”是该模式的可选子状态，开启后才会把回复发送到真实微信，并且仍受白名单、发送开关、权限和标题复核限制。三种模式按“离线逻辑验证 → 云端回复验证 → 真实界面只读验证”的顺序递进，便于在接触真实账号前逐步发现问题和控制误发风险。
+
+### 消息处理与控制台时序
+
+```mermaid
+sequenceDiagram
+    actor User as 微信用户或模拟来信
+    participant Monitor as 消息监听与发送
+    participant Agent as 知回 Agent
+    participant Memory as 会话记忆
+    participant KB as 本地知识库
+    participant Vector as 向量召回
+    participant LLM as 云端模型
+    participant UI as 抓取控制台
+
+    rect rgb(229, 239, 250)
+        Note over User,LLM: 消息预处理与决策
+        User->>Monitor: 桌面微信或模拟窗口的新消息
+        Monitor->>Agent: 文本与会话标识
+        Agent->>Agent: 白名单、消息类型、去重与隐私检查
+        break 消息被拦截
+            Agent-->>UI: 记录拦截原因
+        end
+        Agent->>Memory: 读取当前联系人的已确认对话与偏好
+        Memory-->>Agent: 当前会话上下文
+        alt 云端模式且需要规划
+            Agent->>LLM: 来信、近期对话和知识目录
+            LLM-->>Agent: 独立问题、意图与候选标题
+        else 本地处理
+            Agent->>Agent: 规则匹配或处理时钟等明确请求
+        end
+    end
+
+    rect rgb(230, 246, 236)
+        Note over Agent,LLM: 查找证据与生成回复
+        alt 业务问答
+            Agent->>KB: 按问题范围和标题取资料
+            KB-->>Agent: 原文资料与可核算数据
+            alt 需要云端生成
+                Agent->>LLM: 组装来信、记忆与资料
+                opt 模型调用 search_knowledge
+                    LLM->>Agent: 独立检索问题
+                    Agent->>KB: 优先按关键词查找
+                    opt 关键词未命中且允许语义召回
+                        Agent->>Vector: 百炼生成查询向量，与 SQLite 缓存比较
+                        Vector-->>Agent: 相似度达标的知识条目
+                    end
+                    Agent-->>LLM: 回填命中条目的内容
+                end
+                LLM-->>Agent: 回复文本
+                Agent->>Agent: 核对数字、服务承诺与资料
+            else 离线回复或引用原文
+                Agent->>Agent: 按资料和规则生成
+            end
+        else 云端闲聊或软性咨询
+            Agent->>LLM: 来信与当前会话上下文
+            LLM-->>Agent: 回复文本
+        else 澄清、资料不足或本地操作
+            Agent->>Agent: 生成澄清、确认提示或操作结果
+        end
+    end
+
+    rect rgb(251, 241, 224)
+        Note over Monitor,UI: 输出与记录
+        Agent->>Memory: 记录本轮处理结果
+        Agent-->>Monitor: 回复草稿或拦截结果
+        opt 允许发送且发送前复核通过
+            Monitor-->>User: 模拟回复或真实发送
+            Monitor->>Memory: 更新发送确认状态
+        end
+        Monitor-->>UI: 改写、资料、工具命中及处理状态
+    end
+```
+
+「导入资料」走独立的入库流程。Word、PDF 或文本 → 提取内容 → 按章节、问答和表格切块 → 预览 FAQ 条目 → 应用知识库 → 后台更新向量缓存。控制台的「向量召回」记录显示命中的条目标题，「测知识库」用于回归问答。
 
 ## 1　安装与试用
 
@@ -153,7 +229,11 @@ AGENT_OCR_MAX_TOKENS=4096
 | AGENT_POLL_SECONDS / AGENT_LAYOUT | 轮询间隔及窗口布局文件 |
 | AGENT_ALLOW_SEND | 真实发送总开关，默认关闭 |
 
-**知识库**　复制 [示例资料](config/agent_demo.json) 到 `private/knowledge.json`，或直接通过模拟微信控制台右上角**「导入资料」界面**上传 Word（`.docx`）/ `.txt` / `.md` 或粘贴任意文案，由云端大模型自动整理为标准知识条目并支持热更新测试与导出 `knowledge.json`；也可用命令行批量转换：`.venv/bin/python run_agent.py import 业务资料.docx --out private/knowledge.json --llm --provider qwen`，最后在 `.env` 设置 `AGENT_KNOWLEDGE=private/knowledge.json`。每项包含标题、关键词和内容。云端先做意图识别、指代消解和独立问题改写，再从本地选择至多三条资料作答。资料不足时，回复模型可以自主调用只读 `search_knowledge` 或 `get_contact_memory` 工具，工具结果会回填到同一轮上下文并参与事实核验，最多执行两轮。离线用关键词和会话主题做规则匹配。时间类问题通过本机时钟获取日期和时间。模型没有任意命令执行权限。
+**知识库**　控制台右上角的「导入资料」支持上传 Word、带文字层的 PDF、TXT、Markdown、JSON，也支持粘贴文案。云端整理长文档时优先保留章节、问答和表格行，续块带上章节或表头供模型理解。检查预览后可追加、替换或导出 `knowledge.json`。扫描版 PDF 需先做 OCR。更新到支持 PDF 的版本后，重新执行 `.venv/bin/python -m pip install -r requirements-agent.txt` 安装依赖。
+
+也可用 `.venv/bin/python run_agent.py import 业务资料.pdf --out private/knowledge.json --llm --provider qwen` 批量导入，随后在 `.env` 设置 `AGENT_KNOWLEDGE=private/knowledge.json`。云端先做意图识别、指代消解和独立问题改写，再选资料作答。模型可调用只读的 `search_knowledge` 和 `get_contact_memory`，工具结果会回填并参与事实核验，最多执行两轮。离线用关键词和会话主题做规则匹配。时间类问题通过本机时钟获取日期和时间。模型没有任意命令执行权限。
+
+**向量召回**　云端模式配置百炼密钥后默认启用。启动时后台补齐当前知识库的向量，应用导入或修改后补齐变更条目。默认模型为 `text-embedding-v4`，向量缓存于本机的 `data/agent/knowledge_embeddings.sqlite3`。`search_knowledge` 优先查关键词，未命中时按条件请求查询向量，每轮最多一次。待索引的知识文本和语义查询会提交给百炼。已有 `.env` 如写着 `AGENT_EMBEDDING_ENABLED=0`，改成 `1` 后重启。需要手动补建索引时运行 `.venv/bin/python run_agent.py index-knowledge`，演示资料加 `--demo`。离线模拟或缺少百炼密钥时使用规则或关键词检索。
 
 **记忆**　助手只保留通过过滤的最近 200 轮记录，每次按配置取最近若干轮。仅演示回答和已确认的实际回复会作为已答内容。明确表达的称呼、偏好、备注会单独保存，例如「叫我小满」「我喜欢青瓷」「记住周五联系」。草稿和实际发送分别存放在 `data/agent/preview.db` 和 `data/agent/live.db`，均为本机明文 SQLite。截图在临时目录轮换，正常退出时清理。异常退出后请检查残留文件。停止监听后可按备注名清除该联系人的助手记忆。
 
@@ -185,7 +265,7 @@ MCP 服务需要配置到 Claude Desktop、Cursor 或其他 MCP 客户端后，�
 - `src/agent/mirror.py` 提供真机镜像桥接（默认只读并降低误发风险，支持控制台界面内实时切换「真机自动回复」与未读自动切换）。
 - `src/agent/mcp_server.py` 提供标准 MCP JSON-RPC 2.0 服务（stdio 与 loopback Streamable HTTP），对外暴露回复生成、只读抓聊、受控发送、白名单/知识库/记忆管理。
 - `src/agent/whitelist.py` 与 `src/agent/whitelist_ui.py` 提供原子持久化热白名单、OCR 抖动归一化与本机管理页。
-- `src/agent/ingest.py` 提供 `.docx` / `.txt` / `.md` / 粘贴文本的云端大模型知识库结构化导入与合并。
+- `src/agent/ingest.py` 提供 `.docx` / `.pdf` / `.txt` / `.md` 和粘贴文本的知识库结构化导入与合并。
 - `src/agent/monitor.py` 比对消息、防 OCR 气泡/标题抖动、去重、合并连续来信并确认发送状态。
 - `src/agent/engine.py` 管理过滤、知识检索、只读时间查询、模型 JSON 模式/纠偏重试及输出校验。
 - `src/agent/memory.py` 保存按会话隔离的近况、长期偏好与会话归并迁移（`rename`）。
