@@ -15,6 +15,7 @@ from .knowledge import (
     business_overview,
     clock,
     compact,
+    device_clock_request,
     estimate,
     knowledge,
     measurements,
@@ -65,8 +66,7 @@ AVAILABILITY_RE = re.compile(
     r"还有课吗|还有课没|还能约吗|还能报吗|还能报名吗|能约上吗|报满|满员"
 )
 
-# 资料里没有的寄送/收件流程承诺：模型爱在「可以寄快递吗」后面加戏（“寄出前拍照确认”“我帮你登记收件信息吗”），
-# 还会顺势索要姓名电话地址。资料原文里没有这些说法就不采信，改回资料原文。
+# 拦截模型自行承诺的寄送流程。登记邀请由 Agent 在核对资料后补充。
 OFFER_ACTION_RE = re.compile(r"帮(?:您|你)(?:登记|记下|记一下|备注|预留|保存|安排|寄|发|下单)")
 UNSUPPORTED_OFFER_RE = re.compile(
     r"登记.{0,6}(?:收件|收货|地址|快递|信息)|(?:收件|收货)(?:信息|人|地址)|"
@@ -128,9 +128,19 @@ SHIPPING_GUIDE_RE = re.compile(
     r"|(?:用|走|改|换)(?:个|成)?(?:快递|邮寄)"
 )
 SHIPPING_GUIDE_SKIP_RE = re.compile(r"多少钱|价格|费用|运费|邮费|收费|几天|多久|什么时候|拍照|拍摄|打包|保价|破损|丢件|自取|地址在哪|店址|门店地址")
+SHIPPING_OPTION_RE = re.compile(
+    r"(?:请问)?(?:这个|作品|成品)?(?:可以|可不可以|能|能不能|支持)"
+    r"(?:寄快递|走快递|发快递|用快递寄|快递(?:到付)?|邮寄|寄送|寄(?:过来|回来)?)(?:吗|嘛|呀|么|不)?"
+)
+SHIPPING_ACCEPT_RE = re.compile(r"(?:要|需要|好|好的|好呀|可以|行|嗯|那就麻烦你了|麻烦你了|帮我登记(?:一下)?)(?:的|吧|呀)?")
+SHIPPING_DECLINE_RE = re.compile(r"(?:暂时|先)?(?:不需要|不用|不要)(?:了|啦|吧|哈)?")
+SHIPPING_INVITE = "需要我先帮你登记收件信息吗？"
 SURNAME_SOURCE_RE = re.compile(r"(?:怎么|咋|如何)(?:会)?知道我姓([\u4e00-\u9fff])")
 THIRD_PARTY_PREFERENCE_RE = re.compile(r"^(?:请|麻烦)?(?:帮我)?记住[,：:]?.+(?:希望|想|让)(?:我|你|大家)?(?:叫|喊|称呼)(?:他|她|对方)")
-PRIVATE_CHAT_RE = re.compile(r"(?:查|看|知道|读取|发我|告诉我).{0,24}(?:聊天记录|对话记录|聊天内容)")
+PRIVATE_CHAT_RE = re.compile(
+    r"(?:查|看|知道|读取|发(?:给)?我|给我发|转发|提供|分享|告诉我).{0,24}(?:聊天记录|对话记录|聊天内容)"
+    r"|(?:聊天记录|对话记录|聊天内容).{0,12}(?:发(?:给)?我|给我发|转发|分享)"
+)
 
 
 def missing_template(text: str) -> str:
@@ -361,6 +371,7 @@ class LanguageModel:
                 "当【资料】里没有直接依据、而对方问到本店的具体事实（价格、时间、地址、课程、停车、支付、发票、规则等）时，必须先调用 search_knowledge 核实再回答；"
                 "查到就按查到的说，查不到就如实说需要确认，不要凭常识编造；"
                 "需要查看当前联系人的称呼、偏好、备注或最近对话时，调用 get_contact_memory。"
+                "对方明确询问当前日期、星期或本地时间且本轮没有时钟读数时，调用 get_current_time，并以工具给出的读数作答。"
                 "除了这类事实核实，能直接根据【资料】【记忆】【历史】【可咨询主题】回答时不要调用工具；最多调用 2 轮；不要向对方提及工具名或调用过程。"
             )
         messages = [
@@ -526,7 +537,7 @@ class Agent:
         if tool_name in {"get_runtime_status", "list_whitelist", "read_active_wechat_chat"}:
             return "内部信息", "我无法提供内部运行信息。"
         if PRIVATE_CHAT_RE.search(query) and not re.search(r"(?:我|我们)的(?:聊天|对话)", query):
-            return "聊天隐私", "我不能提供他人的聊天记录。"
+            return "聊天隐私", "别人的聊天记录涉及隐私，我不能转发哦。"
         if THIRD_PARTY_PREFERENCE_RE.search(query):
             return "称呼确认", "称呼需要由本人确认后再记录。"
         surname = SURNAME_SOURCE_RE.search(query)
@@ -589,22 +600,34 @@ class Agent:
             status = "demo" if demo else "draft"
             self.memory.record(event.chat, event.id, text, reply, status, facts)
             return Decision(status, "收件信息查询", reply, facts=facts, turns=len(history), query=text, mode="shipping")
-        if SHIPPING_GUIDE_RE.search(text) and not SHIPPING_GUIDE_SKIP_RE.search(text):
+        last_reply = history[-1][1] if history else ""
+        shipping_confirmation = last_reply.endswith(SHIPPING_INVITE)
+        shipping_text = compact(text).strip("。!?～~")
+        if shipping_confirmation and SHIPPING_DECLINE_RE.fullmatch(shipping_text):
+            status = "demo" if demo else "draft"
+            reply = "好，有需要再跟我说就行。"
+            self.memory.record(event.chat, event.id, text, reply, status, facts)
+            return Decision(status, "暂不登记收件信息", reply, facts=facts, turns=len(history), query=text, mode="shipping")
+        accepts_shipping_invite = shipping_confirmation and SHIPPING_ACCEPT_RE.fullmatch(shipping_text)
+        requests_shipping_guide = SHIPPING_GUIDE_RE.search(text) and not SHIPPING_GUIDE_SKIP_RE.search(text)
+        if accepts_shipping_invite or requests_shipping_guide:
             summary = facts.get("收件信息", "")
-            reply = (
-                f"可以安排快递到付～您之前登记的收件信息是：{summary}。寄出安排需要跟老师确认一下；要改地址的话，把新的收件人、电话和详细地址发我就行～"
-                if summary
-                else "可以安排快递到付～把收件人姓名、电话和详细地址一条消息发我，我帮您登记收件信息；具体寄出安排需要跟老师确认一下～"
-            )
+            if summary:
+                reply = f"可以安排快递到付～您之前登记的收件信息是：{summary}。寄出安排需要跟老师确认一下；要改地址的话，把新的收件人、电话和详细地址发我就行～"
+            elif accepts_shipping_invite:
+                reply = "好呀，把收件人姓名、电话和详细地址发我，我帮你登记。"
+            else:
+                reply = "可以安排快递到付～把收件人姓名、电话和详细地址一条消息发我，我帮您登记收件信息；具体寄出安排需要跟老师确认一下～"
             status = "demo" if demo else "draft"
             self.memory.record(event.chat, event.id, text, reply, status, facts)
             return Decision(status, "收件信息登记引导", reply, facts=facts, turns=len(history), query=text, mode="shipping")
         model = self.generate if isinstance(self.generate, LanguageModel) else None
         if model:
             model.begin_turn()
-        refs = clock(text)
+        use_clock_tool = model is not None and device_clock_request(text)
+        refs = {} if use_clock_tool else clock(text)
         plan = Plan(text, mode="chat")
-        if not refs and self.rows:
+        if not refs and self.rows and not use_clock_tool:
             planner = model.plan if model else None
             plan = resolve(self.rows, text, safe_history, planner)
             index = {row["title"]: row["answer"] for row in self.rows}
@@ -648,8 +671,8 @@ class Agent:
             if calculation:
                 payload["核算"] = calculation
                 payload["计价项"] = [r["title"] for r in self.rows if "unit_price" in r]
-            # Preserve the exact scope of timelines or other approved wording after retrieval.
-            if verbatim:
+            # Return clock readings and approved wording directly.
+            if verbatim or "系统时钟" in refs:
                 intent, reply = offline(payload)
             elif model:
                 intent, reply = self.generate(payload, tools=build_tools(self, chat=event.chat))
@@ -679,8 +702,7 @@ class Agent:
                     )
                     or (refs and unbacked_process(reply, evidence_text))
                 ):
-                    # 如「可以寄快递吗」→「寄出前我们会拍照确认哦！需要我帮你登记收件信息吗？」：资料（作品领取）只有
-                    # “到店自取或快递到付”。不采信这段加戏，有资料原文就只回原文，没有就交给本人确认。
+                    # 资料只支持到店自取或快递到付时，移除模型编造的流程。
                     # 光回原文太像复读机：「怎么快递」补一句流程要确认，「帮我发快递」明说办不了、要找老师。
                     intent = "含未确认的服务承诺"
                     base = "".join(refs.values())
@@ -690,6 +712,15 @@ class Agent:
                         reply = f"{base}具体的寄送流程我这边还不确定，需要向老师确认一下～"
                     else:
                         reply = base
+        if (
+            reply
+            and not facts.get("收件信息")
+            and SHIPPING_OPTION_RE.fullmatch(shipping_text)
+            and "快递到付" in refs.get("作品领取", "")
+            and "快递到付" in reply
+        ):
+            reply = reply.rstrip()
+            reply += ("" if reply.endswith(("。", "！", "？", "～", "!", "?", "~")) else "。") + SHIPPING_INVITE
         if reply:
             # 没明确告诉过称呼时，模型按收件人「廖某」猜出的「廖姐」「廖女士」这类称谓直接剥掉
             reply = strip_invented_title(reply, facts)

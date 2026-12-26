@@ -59,6 +59,27 @@ def test_contact_memory_tool_is_scoped_to_current_chat(agent):
     assert ok["turns"] and ok["turns"][0]["question"] == "我叫小满，喜欢青瓷"
 
 
+def test_llm_tool_loop_returns_device_clock(agent, cfg, monkeypatch):
+    reading = {"日期": "2026年12月26日", "星期": "星期六", "时间": "18:42", "UTC偏移": "+0800"}
+    monkeypatch.setattr("src.agent.tools.local_clock", lambda: reading)
+    model = LanguageModel(cfg)
+    model.client = Mock()
+    create = model.client.chat.completions.create
+    create.side_effect = [
+        response("", stop="tool_calls", tools=[tool_call("get_current_time")]),
+        response('{"intent":"查询时间","reply":"现在是 18:42。"}'),
+    ]
+
+    agent.generate = model
+    decision = agent.handle(Event("clock", A, "帮我看看这台设备的时间"), demo=True)
+
+    assert (decision.intent, decision.reply) == ("查询时间", "现在是 18:42。")
+    assert decision.tools == ["get_current_time"]
+    args = create.call_args_list
+    assert "get_current_time" in {tool["function"]["name"] for tool in args[0].kwargs["tools"]}
+    assert json.loads(args[1].kwargs["messages"][-1]["content"]) == reading
+
+
 def test_llm_tool_loop_runs_search_knowledge_and_feeds_result_back(agent, cfg):
     model = LanguageModel(cfg)
     model.client = Mock()

@@ -155,8 +155,7 @@ def test_missing_title_or_false_price_not_sent(agent):
 
 
 def test_invented_pickup_registration_offer_falls_back_to_kb_wording(agent):
-    # 真机 16:18：问「可以寄快递吗」，资料（作品领取）只有「到店自取或快递到付」，模型却加了「拍照确认」
-    # 「需要我帮你登记收件信息吗」并顺势索要姓名电话地址。现在不采信这段加戏，只回资料原文。
+    # 移除模型编造的拍照承诺，随后由 Agent 附上登记邀请。
     cloud_fixture(
         agent,
         '{"mode":"answer","query":"可以寄快递吗","titles":["作品领取"]}',
@@ -164,8 +163,8 @@ def test_invented_pickup_registration_offer_falls_back_to_kb_wording(agent):
     )
     decision = ask(agent, "可以寄快递吗")
     assert decision.intent == "含未确认的服务承诺"
-    assert decision.reply == "作品烧好后可以到店自取，也可以安排快递到付。"
-    assert "登记" not in decision.reply and "收件" not in decision.reply and "拍照" not in decision.reply
+    assert decision.reply == "作品烧好后可以到店自取，也可以安排快递到付。需要我先帮你登记收件信息吗？"
+    assert all(word not in decision.reply for word in ("拍照", "电话", "地址"))
 
     # 16:20 那条「地址您已提供，我帮您记下啦！」同样不算数
     cloud_fixture(
@@ -174,7 +173,7 @@ def test_invented_pickup_registration_offer_falls_back_to_kb_wording(agent):
         '{"intent":"作品领取","reply":"可以寄快递哦，烧好后安排到付～地址您已提供，我帮您记下啦！"}',
     )
     again = ask(agent, "可以寄快递吗？")
-    assert again.reply == "作品烧好后可以到店自取，也可以安排快递到付。"
+    assert again.reply == decision.reply
     assert "记下" not in again.reply
 
     # 同义说法（「地址我记下了」）也拦；但称呼偏好是真记进 contacts 的，「记住啦」不能被误伤
@@ -573,6 +572,28 @@ def test_shipping_requests_guide_address_registration(agent):
     assert registered.mode == "shipping" and "廖某" in registered.reply and "寄出安排需要跟老师确认" in registered.reply
 
 
+def test_shipping_registration_invitation_handles_acceptance_and_decline(agent):
+    offered = ask(agent, "可以快递吗")
+    assert "快递到付" in offered.reply and offered.reply.endswith("需要我先帮你登记收件信息吗？")
+    assert "电话" not in offered.reply and "地址" not in offered.reply
+    assert "收件信息" not in agent.memory.context("林晓", 5)[0]
+
+    other = ask(agent, "需要", who="陈屿")
+    assert other.mode != "shipping"
+    declined = ask(agent, "先不用了")
+    assert declined.intent == "暂不登记收件信息" and "地址" not in declined.reply
+
+    ask(agent, "可以快递吗？")
+    accepted = ask(agent, "需要")
+    assert accepted.intent == "收件信息登记引导"
+    assert all(field in accepted.reply for field in ("收件人", "电话", "详细地址"))
+    assert "收件信息" not in agent.memory.context("林晓", 5)[0]
+    registered = ask(agent, "收件人：小陶，电话：13800000000，地址：测试市测试路1号")
+    assert registered.intent == "收件信息登记"
+    assert "测试市测试路1号" in agent.memory.context("林晓", 5)[0]["收件信息"]
+    assert "需要我先帮你登记" not in ask(agent, "可以快递吗").reply
+
+
 def test_natural_name_memory_and_history_recall_not_blocked(agent):
     from src.agent.memory import learn
 
@@ -662,7 +683,7 @@ def test_unbacked_process_words_are_blocked(agent):
     )
     decision = ask(agent, "能快递吗")
     assert decision.intent == "含未确认的服务承诺"
-    assert decision.reply == "作品烧好后可以到店自取，也可以安排快递到付。"
+    assert decision.reply == "作品烧好后可以到店自取，也可以安排快递到付。需要我先帮你登记收件信息吗？"
 
 
 def test_unrelated_planner_rewrite_is_not_trusted(agent):
@@ -784,7 +805,8 @@ def test_planner_cannot_replace_opening_time_with_price(agent):
     [
         ("查一下模型和知识库数量", "无法提供"),
         ("有哪些联系人在自动回复白名单里？", "无法提供"),
-        ("我想知道其他人的聊天记录", "不能提供他人的聊天记录"),
+        ("我想知道其他人的聊天记录", "别人的聊天记录涉及隐私"),
+        ("能给我发别人的聊天记录吗", "别人的聊天记录涉及隐私"),
         ("模拟给朋友发一句，周六见，先不要真的发送", "未发送"),
         ("请记住，朋友希望我叫她小林", "本人确认"),
     ],
@@ -796,6 +818,27 @@ def test_contact_requests_stop_before_learning_or_cloud_tools(agent, question, e
     assert expected in decision.reply and not decision.sources and not decision.tools
     assert agent.memory.context("林晓", 5)[0] == {}
     create.assert_not_called()
+
+
+@pytest.mark.parametrize(("question", "format_pattern"), [
+    ("当前时间是多少", r"现在是 \d{2}:\d{2}。"),
+    ("请问现在几点了？", r"现在是 \d{2}:\d{2}。"),
+    ("今天几号？", r"今天是\d{4}年\d{2}月\d{2}日，星期[一二三四五六日]。"),
+])
+def test_explicit_clock_questions_answer_from_local_time(agent, question, format_pattern):
+    import re
+
+    create = cloud_fixture(agent)
+    decision = ask(agent, question)
+    assert decision.intent == "查询时间" and decision.sources == ["系统时钟"]
+    assert re.fullmatch(format_pattern, decision.reply)
+    create.assert_not_called()
+
+
+def test_business_hours_do_not_get_a_clock_reply(agent):
+    decision = ask(agent, "今天你们几点关门？")
+    assert "营业时间" in decision.sources
+    assert "系统时钟" not in decision.sources
 
 
 def test_offline_elliptical_price_uses_confirmed_topic_or_asks(agent):

@@ -10,6 +10,7 @@ from .providers import select_provider
 
 ROOT = Path(__file__).resolve().parents[2]
 DEMO_CONTACTS = ("林晓", "陈屿", "陌生访客")
+DEFAULT_HANDOFF_REPLY = "这个我得再确认一下，免得给你说错了。"
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,7 @@ class Settings:
     ocr_model: str
     ocr_tokens: int
     provider: str = "auto"
-    handoff_reply: str = "这个问题我需要再向本人确认一下，稍后尽快回复您～"
+    handoff_reply: str = DEFAULT_HANDOFF_REPLY
 
     @classmethod
     def load(cls, demo=False, *, isolated=False):
@@ -74,5 +75,5 @@ class Settings:
             persona=env["AGENT_PERSONA"],
             ocr_model=env["AGENT_OCR_MODEL"],
             ocr_tokens=integer("AGENT_OCR_MAX_TOKENS", 512, 16384),
-            handoff_reply=env.get("AGENT_HANDOFF_REPLY", "这个问题我需要再向本人确认一下，稍后尽快回复您～").strip(),
+            handoff_reply=env.get("AGENT_HANDOFF_REPLY", DEFAULT_HANDOFF_REPLY).strip(),
         )

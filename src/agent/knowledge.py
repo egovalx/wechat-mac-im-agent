@@ -57,10 +57,44 @@ class Plan:
     local_reply: str = ""
 
 
+def local_clock():
+    now = datetime.now().astimezone()
+    return {
+        "日期": f"{now:%Y年%m月%d日}",
+        "星期": f"星期{'一二三四五六日'[now.weekday()]}",
+        "时间": f"{now:%H:%M}",
+        "UTC偏移": f"{now:%z}",
+    }
+
+
+def device_clock_request(text):
+    return bool(re.fullmatch(
+        r"(?:请|顺便)?(?:帮我)?(?:看一下|看看|看下|查一下|查查)"
+        r"这台(?:设备|电脑)(?:现在)?(?:的)?(?:日期和时间|时间)",
+        compact(text).strip("!?。"),
+    ))
+
+
 def clock(text):
-    if re.search(r"(今天|现在).{0,3}(几号|日期|星期|周几|时间|几点了)", text):
-        now = datetime.now().astimezone()
-        return {"系统时钟": f"今天是{now:%Y年%m月%d日}，星期{'一二三四五六日'[now.weekday()]}，现在是{now:%H:%M}。"}
+    query = re.sub(r"^(?:请问|问一下|告诉我)[,，]?", "", compact(text).strip("!?。，,"))
+    query = re.sub(r"[吗呀啊呢]$", "", query)
+    if device_clock_request(text):
+        reading = local_clock()
+        reply = f"现在是 {reading['时间']}。"
+        if "日期" in query:
+            reply = f"今天是{reading['日期']}，{reading['星期']}，" + reply
+        return {"系统时钟": reply}
+    if re.fullmatch(
+        r"(?:现在|当前|此刻|本机)(?:的)?(?:时间(?:是)?(?:多少|什么)?|(?:是)?几点(?:钟)?了?)|几点了",
+        query,
+    ):
+        return {"系统时钟": f"现在是 {local_clock()['时间']}。"}
+    if re.fullmatch(
+        r"(?:今天|现在|当前)(?:的|是)?(?:几号|几月几[号日]|星期几|周几|日期(?:是)?(?:多少|什么)?)",
+        query,
+    ):
+        reading = local_clock()
+        return {"系统时钟": f"今天是{reading['日期']}，{reading['星期']}。"}
     return {}
 
 

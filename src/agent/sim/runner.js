@@ -143,6 +143,7 @@ async function tick(force=false,reset=false){
    const r=await manual.step(reset);
    if(r.query){
      if(mode.cloud)log('模型',r.calls?mode.model+' · '+r.calls+' 次请求 · '+r.tokens+' tokens':'本地规则处理');
+     if(r.tools?.length)log('工具',r.tools.join('、'));
      log('改写',r.query);
      log(r.verbatim?'原文':'资料',r.sources.join('、')||({missing:'资料不足，待确认',clarify:'指代不明，先追问',consult:'软性咨询，自然引导',chat:'非知识库对话'}[r.mode]||'未引用'));
    }

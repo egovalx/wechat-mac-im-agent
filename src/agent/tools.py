@@ -13,7 +13,7 @@ connection to data/agent/mirror.db.
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .knowledge import compact, current_question, resolve
+from .knowledge import compact, current_question, local_clock, resolve
 from .memory import masked_facts, sensitive_text
 from .whitelist import contact_key
 
@@ -135,6 +135,12 @@ def build_tools(agent, *, chat: str, include_admin: bool = False) -> dict[str, T
                 },
             },
             handler=_get_contact_memory(agent, chat),
+        ),
+        ToolSpec(
+            name="get_current_time",
+            description="读取运行本助手的设备当前日期、星期、本地时间和 UTC 偏移，仅用于查询当前时间。",
+            parameters={"type": "object", "properties": {}},
+            handler=lambda args: local_clock(),
         ),
     ]
     if include_admin:
