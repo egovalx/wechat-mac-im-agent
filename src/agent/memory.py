@@ -112,14 +112,18 @@ def masked_facts(facts):
     return {**facts, "收件信息": "已登记（收件人、电话、地址由系统单独保管）"}
 
 
+def shipping_recipient(facts):
+    match = _SHIPPING_NAME_RE.search(facts.get("收件信息") or "")
+    return match[1] if match else ""
+
+
 def strip_invented_title(reply, facts):
     """facts 里没有明确「称呼」时，剥掉按收件人姓氏猜出来的称呼（廖姐、廖女士、廖先生…）。"""
     if not reply or "称呼" in facts:
         return reply
-    match = _SHIPPING_NAME_RE.search(facts.get("收件信息") or "")
-    if not match:
+    name = shipping_recipient(facts)
+    if not name:
         return reply
-    name = match.group(1)
     stripped = reply
     for surname in sorted({name, name[0]}, key=len, reverse=True):
         stripped = re.sub(rf"{re.escape(surname)}(?:{_TITLE_WORDS})[，,、！!～~。\s]*", "", stripped)

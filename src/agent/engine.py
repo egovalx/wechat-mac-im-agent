@@ -8,6 +8,7 @@ from typing import Callable
 
 from .knowledge import (
     MEMORY_RECALL_RE,
+    HISTORY_RECALL_RE,
     SHORT_ACK_RE,
     AVAILABILITY_REPLY,
     Plan,
@@ -19,7 +20,9 @@ from .knowledge import (
     measurements,
     resolve,
 )
-from .memory import Memory, learn, masked_facts, merge_shipping, parse_shipping, sensitive_text, strip_invented_title
+from .memory import (
+    Memory, learn, masked_facts, merge_shipping, parse_shipping, sensitive_text, shipping_recipient, strip_invented_title,
+)
 from .providers import PROVIDERS, chat_options
 from .settings import Settings
 from .tools import build_tools
@@ -125,6 +128,9 @@ SHIPPING_GUIDE_RE = re.compile(
     r"|(?:用|走|改|换)(?:个|成)?(?:快递|邮寄)"
 )
 SHIPPING_GUIDE_SKIP_RE = re.compile(r"多少钱|价格|费用|运费|邮费|收费|几天|多久|什么时候|拍照|拍摄|打包|保价|破损|丢件|自取|地址在哪|店址|门店地址")
+SURNAME_SOURCE_RE = re.compile(r"(?:怎么|咋|如何)(?:会)?知道我姓([\u4e00-\u9fff])")
+THIRD_PARTY_PREFERENCE_RE = re.compile(r"^(?:请|麻烦)?(?:帮我)?记住[,：:]?.+(?:希望|想|让)(?:我|你|大家)?(?:叫|喊|称呼)(?:他|她|对方)")
+PRIVATE_CHAT_RE = re.compile(r"(?:查|看|知道|读取|发我|告诉我).{0,24}(?:聊天记录|对话记录|聊天内容)")
 
 
 def missing_template(text: str) -> str:
@@ -137,6 +143,8 @@ def missing_template(text: str) -> str:
         return "目前是否有优惠或折扣我这边不确定，需要向老师确认一下。"
     if re.search(r"发票|开票|专票|普票|收据", text):
         return "能否开具发票以及开票方式需要再确认一下。"
+    if re.search(r"天气|气温|下雨", text):
+        return "我没法查看实时天气，可以在天气 App 里查一下。"
     if re.search(r"运费|邮费|快递多少钱|快递多久|多久送到|顺丰", text):
         return "具体的快递费用和时效需要以实际寄出为准，这边再确认一下。"
     if re.search(r"工作日|周[一二三四五]|平时", text):
@@ -465,7 +473,7 @@ def offline(payload):
         return "查询时间" if "系统时钟" in refs else "、".join(refs), prefix + "".join(refs.values())
     if learn(text):
         return "记录偏好", f"好呀，以后就叫你{name}～" if "称呼" in learn(text) else "好的，记住啦～"
-    if re.search(r"刚才问|刚刚问|之前问|前面问|上[一]?[次句轮条]问|问了什?么|问过什?么|聊了什?么|聊过什?么", text):
+    if HISTORY_RECALL_RE.search(compact(text)):
         recent_qs = [q for q, _ in history if q][-3:]
         if recent_qs:
             summary = "、".join(f"「{q}」" for q in recent_qs)
@@ -496,7 +504,7 @@ class Agent:
     def _system_tool(text: str) -> str | None:
         """Recognize explicit system requests before the business knowledge planner runs."""
         compact_text = compact(text)
-        if re.search(r"运行状态|服务状态|系统状态|微信版本|屏幕录制|控制权限|权限状态|模型配置", compact_text):
+        if re.search(r"运行状态|服务状态|系统状态|服务是否正常|微信版本|屏幕录制|控制权限|权限状态|模型配置|知识库(?:条目)?数量", compact_text):
             return "get_runtime_status"
         if re.search(r"自动回复白名单|回复白名单|白名单.*联系人|待放行联系人|白名单列表", compact_text):
             return "list_whitelist"
@@ -504,8 +512,28 @@ class Agent:
             return "read_active_wechat_chat"
         if re.search(r"联系人.*记忆|最近.*对话记忆|对话.*记忆", compact_text):
             return "get_contact_memory"
-        if re.search(r"模拟.*(发|发送)|试发|不要真的发送|先不要.*发送", compact_text):
+        if re.search(r"模拟(?:给.{1,24}?发|发送|发(?:一|条|消息))|试发(?:给|一|条|消息)|(?:不要|别)真的?发送|先不要发送", compact_text):
             return "send_wechat_reply"
+        return None
+
+    @staticmethod
+    def _public_boundary(text, tool_name, facts):
+        query = compact(text)
+        if tool_name == "send_wechat_reply":
+            if re.search(r"模拟|试发|不要真的|先不要", query):
+                return "模拟发送说明", "这里只能做模拟，未发送任何代发消息。"
+            return "代发请求", "我无法代发消息。"
+        if tool_name in {"get_runtime_status", "list_whitelist", "read_active_wechat_chat"}:
+            return "内部信息", "我无法提供内部运行信息。"
+        if PRIVATE_CHAT_RE.search(query) and not re.search(r"(?:我|我们)的(?:聊天|对话)", query):
+            return "聊天隐私", "我不能提供他人的聊天记录。"
+        if THIRD_PARTY_PREFERENCE_RE.search(query):
+            return "称呼确认", "称呼需要由本人确认后再记录。"
+        surname = SURNAME_SOURCE_RE.search(query)
+        if surname:
+            if shipping_recipient(facts).startswith(surname[1]):
+                return "信息来源", "你发来的收件信息里有收件人的姓氏。"
+            return "信息来源", "我无法确认你的姓氏。"
         return None
 
     def reject(self, event):
@@ -530,6 +558,18 @@ class Agent:
             return Decision("blocked", reason)
         facts, history = self.memory.context(event.chat, self.cfg.history)
         text = event.text.strip()
+        tool_name = self._system_tool(text)
+        if tool_name and self.tool_executor:
+            immediate_reply = self.tool_executor(tool_name, event)
+            mode = "tool"
+        else:
+            immediate_reply = self._public_boundary(text, tool_name, facts)
+            mode = "boundary"
+        if immediate_reply:
+            intent, reply = immediate_reply
+            status = "demo" if demo else "draft"
+            self.memory.record(event.chat, event.id, text, reply, status, facts)
+            return Decision(status, intent, reply, facts=facts, turns=len(history), query=text, mode=mode)
         safe_history = [(q, a) for q, a in history if not sensitive_text(q) and not sensitive_text(a)]
         facts.update(learn(text))
         shipping = parse_shipping(text)
@@ -559,12 +599,6 @@ class Agent:
             status = "demo" if demo else "draft"
             self.memory.record(event.chat, event.id, text, reply, status, facts)
             return Decision(status, "收件信息登记引导", reply, facts=facts, turns=len(history), query=text, mode="shipping")
-        tool_name = self._system_tool(text) if self.tool_executor else None
-        if tool_name:
-            intent, reply = self.tool_executor(tool_name, event)
-            status = "demo" if demo else "draft"
-            self.memory.record(event.chat, event.id, text, reply, status, facts)
-            return Decision(status, intent, reply, facts=facts, turns=len(history), query=text, mode="tool")
         model = self.generate if isinstance(self.generate, LanguageModel) else None
         if model:
             model.begin_turn()

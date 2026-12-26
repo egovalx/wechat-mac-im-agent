@@ -158,8 +158,11 @@ def is_pure_chat(text):
     parts = [p for p in re.split(r"[\s，,。.!！~～?？、]+", text or "") if p]
     return bool(parts) and all(CHAT_WORD_RE.match(p) for p in parts)
 
+HISTORY_RECALL_RE = re.compile(
+    r"刚才问|刚刚问|之前问|前面问|上[一]?[次句轮条]问|问了什?么|问过(?:你|您)?什?么|聊了什?么|聊过什?么"
+)
 MEMORY_RECALL_RE = re.compile(
-    r"刚才问|刚刚问|之前问|前面问|上[一]?[次句轮条]问|问了什?么|问过什?么|聊了什?么|聊过什?么|"
+    HISTORY_RECALL_RE.pattern + "|"
     r"我叫什?么|我是谁|记得我|记住了什?么|我的偏好|我喜欢什?么|你还记得|记住我"
 )
 
@@ -233,6 +236,7 @@ def _shares_words(original, rewritten):
 # 用最近已答内容里出现过的课程名补全，仍不明确就沿用澄清结果。
 ELLIPSIS_ASK_RE = re.compile(r"[?？]|多少|几|多(?:久|长|贵|钱)|什么|啥|怎|哪|吗|贵|便宜|价格|费用|收费|钱|时间")
 PRICE_ASK_RE = re.compile(r"多少钱|多贵|一节(?:课)?多少|多少(?:块|元|钱)|价格|报价|学费|总价|单价|人均|每人|收费|费用|得花多少|一共多少|合计多少")
+IMPLICIT_PRICE_RE = re.compile(r"^(?:那|这个|那个|前面那个|一节|学费|多贵)")
 AVAILABILITY_ASK_RE = re.compile(r"余位|空位|还有位|名额|剩几|还剩|满员|报满|满了|还有空|还能(?:约|报)")
 AVAILABILITY_REPLY = "我这里看不到实时余位，需要向老师确认一下。"
 FIELD_PATTERNS = {
@@ -366,10 +370,16 @@ def resolve(rows, text, history, planner=None):
     scoped_plan = _local_availability(rows, query, history) or _local_comparison(rows, query, history)
     if scoped_plan:
         return scoped_plan
-    if PRICE_ASK_RE.search(query) and re.search(r"这个|那个|前面那个|^那", query) and not _priced_rows(rows, query):
+    if PRICE_ASK_RE.search(query) and IMPLICIT_PRICE_RE.search(query) and not _priced_rows(rows, query):
         recent = next(((q, a) for q, a in reversed(history[-2:]) if a and not is_pure_chat(q)), None)
-        if recent and len(_priced_rows(rows, "。".join(recent))) > 1:
+        subjects = _priced_rows(rows, "。".join(recent)) if recent else []
+        if len(subjects) > 1:
             return Plan(text, mode="clarify")
+        if planner is None and len(subjects) == 1 and not HARD_MISSING_FACT_RE.search(
+            PRICE_ASK_RE.sub("", query)
+        ):
+            subject = subjects[0]
+            return Plan(f"{subject.get('subject', subject['title'])} {text}", (subject["title"],))
     # Pure preference/name setting ("以后要叫我小满") with no business question stays in chat mode
     if learn(text) and not _has_direct_kb_signal(rows, query) and not _stem_fallback_titles(rows, query):
         return Plan(text.strip(), (), "chat")

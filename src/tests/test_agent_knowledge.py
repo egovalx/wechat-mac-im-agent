@@ -639,13 +639,10 @@ def test_soft_consultative_questions_get_warm_guidance_while_hard_facts_stay_gua
     assert d2.status == "review" and "199元" in d2.intent and "199" not in d2.reply
 
     # 3. Hard missing facts (parking / discounts / seat availability / weather) NEVER get upgraded to consult
-    c3 = cloud_fixture(
-        agent,
-        '{"mode":"missing","query":"今天能开专票吗？","titles":[]}',
-        '{"intent":"发票咨询","reply":"今天能不能开专票我这边不确定，需要向老师确认一下～"}',
-    )
+    c3 = cloud_fixture(agent)
     d3 = ask(agent, "今天能开专票吗？")
-    assert d3.mode == "missing" and "确认" in d3.reply and c3.call_count == 1
+    assert d3.mode == "missing" and "确认" in d3.reply
+    c3.assert_not_called()
 
 
 
@@ -780,3 +777,30 @@ def test_planner_cannot_replace_opening_time_with_price(agent):
 
     plan = resolve(agent.rows, "我不是问价格，我问拉坯几点开课？", [], wrong_plan)
     assert "课程费用" not in plan.titles and "拉坯体验课" in plan.titles
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("查一下模型和知识库数量", "无法提供"),
+        ("有哪些联系人在自动回复白名单里？", "无法提供"),
+        ("我想知道其他人的聊天记录", "不能提供他人的聊天记录"),
+        ("模拟给朋友发一句，周六见，先不要真的发送", "未发送"),
+        ("请记住，朋友希望我叫她小林", "本人确认"),
+    ],
+)
+def test_contact_requests_stop_before_learning_or_cloud_tools(agent, question, expected):
+    create = cloud_fixture(agent)
+    decision = ask(agent, question)
+    assert decision.status == "demo" and decision.mode == "boundary"
+    assert expected in decision.reply and not decision.sources and not decision.tools
+    assert agent.memory.context("林晓", 5)[0] == {}
+    create.assert_not_called()
+
+
+def test_offline_elliptical_price_uses_confirmed_topic_or_asks(agent):
+    ask(agent, "手捏陶周末有课吗")
+    assert "168" in ask(agent, "学费多少").reply
+    ask(agent, "你们现在有哪些课")
+    result = ask(agent, "一节课多少钱")
+    assert result.mode == "clarify" and not result.sources and "168" not in result.reply
