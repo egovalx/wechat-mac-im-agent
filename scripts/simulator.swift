@@ -128,9 +128,9 @@ final class Windows: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDo
         panel.canChooseFiles=true
         panel.canChooseDirectories=false
         panel.allowsMultipleSelection=parameters.allowsMultipleSelection
-        let types=["docx","txt","md","markdown","json"].compactMap { UTType(filenameExtension:$0) }
+        let types=["docx","pdf","txt","md","markdown","json"].compactMap { UTType(filenameExtension:$0) }
         if !types.isEmpty { panel.allowedContentTypes=types }
-        panel.message="选择 Word、TXT、Markdown 或 JSON 文件（最大 5 MB）"
+        panel.message="选择 Word、PDF、TXT、Markdown 或 JSON 文件（最大 5 MB）"
         if let window=webView.window {
             panel.beginSheetModal(for:window) { response in
                 completionHandler(response == .OK ? panel.urls : nil)

@@ -8,8 +8,6 @@
 
 > 根目录各启动脚本说明：`启动模拟微信.command`（离线模拟）、`启动云端模拟微信.command`（云端模拟）、`启动真机镜像模拟.command`（连接真机微信，界面内可切换安全镜像 / 真机自动回复）；`切换微信版本.command` 为原上游仓库 `run_bot.py` 遗留的历史快照脚本，与知回（`run_agent.py`）无关。
 
-面试材料包含 [操作演示原件（MOV，约 122 MB）](deliverables/zhihui-demo.mov) 和 [典型坏例及复现用例](deliverables/badcase-regressions.md)。
-
 ### 三种启动模式
 
 三个启动脚本对应不同的依赖和风险层级。它们共用 `Monitor → Agent → Knowledge → Memory` 核心链路，区别在于消息来源和回复是否接触真实微信。
@@ -95,6 +93,11 @@ sequenceDiagram
 ```
 
 「导入资料」走独立的入库流程。Word、PDF 或文本 → 提取内容 → 按章节、问答和表格切块 → 预览 FAQ 条目 → 应用知识库 → 后台更新向量缓存。控制台的「向量召回」记录显示命中的条目标题，「测知识库」用于回归问答。
+
+### 演示视频与回归用例
+
+- 录屏展示了知识库导入、微信来信监听、多轮追问、收件登记、时间查询和隐私拦截。[下载知回演示原件（MOV，约 122 MB）](deliverables/zhihui-demo.mov)
+- 回归集包含 57 条对话和 2 条控制台用例，附输入、预期与界面验收步骤。[查看 badcase 回归用例](deliverables/badcase-regression.md)
 
 ## 1　安装与试用
 
@@ -261,15 +264,21 @@ AGENT_MCP_TOKEN="your-secret" .venv/bin/python run_agent.py mcp --transport http
 
 MCP 服务需要配置到 Claude Desktop、Cursor 或其他 MCP 客户端后，才能在外部问答界面中使用。连接成功后可以直接询问“查询手捏陶体验课多少钱”“查看林晓最近的对话记忆”或“检查当前微信版本和权限”。先测试 `generate_reply`、`search_knowledge`、`get_contact_memory` 和 `get_runtime_status`，`send_wechat_reply` 默认是 `dry_run`，不要在首次验证时开启真实发送。普通微信联系人不会获得这些内部 Tool 的调用权限，`src/agent/mcp_server.py` 应部署在受控的本机管理或已认证客户端中。
 
+### 代码结构
+
+- `run_agent.py` 是启动入口，负责模拟、真机镜像、监听、导入和 MCP 等子命令。
 - `src/agent/desktop.py` 连接上游窗口感知（含 `AdaptiveLayoutParser` 任意尺寸适配）、macOS 操作和标题校验。
 - `src/agent/mirror.py` 提供真机镜像桥接（默认只读并降低误发风险，支持控制台界面内实时切换「真机自动回复」与未读自动切换）。
 - `src/agent/mcp_server.py` 提供标准 MCP JSON-RPC 2.0 服务（stdio 与 loopback Streamable HTTP），对外暴露回复生成、只读抓聊、受控发送、白名单/知识库/记忆管理。
 - `src/agent/whitelist.py` 与 `src/agent/whitelist_ui.py` 提供原子持久化热白名单、OCR 抖动归一化与本机管理页。
 - `src/agent/ingest.py` 提供 `.docx` / `.pdf` / `.txt` / `.md` 和粘贴文本的知识库结构化导入与合并。
+- `src/agent/knowledge.py` 负责意图范围校正、规则检索、多课程隔离和本地核算。
+- `src/agent/embeddings.py` 负责百炼向量化、SQLite 索引缓存和相似度召回。`src/agent/tools.py` 将检索、记忆读取和时钟查询提供给回复模型。
 - `src/agent/monitor.py` 比对消息、防 OCR 气泡/标题抖动、去重、合并连续来信并确认发送状态。
 - `src/agent/engine.py` 管理过滤、知识检索、只读时间查询、模型 JSON 模式/纠偏重试及输出校验。
 - `src/agent/memory.py` 保存按会话隔离的近况、长期偏好与会话归并迁移（`rename`）。
 - `src/agent/simulator.py`、`src/agent/sim/`、`src/agent/server.py` 与 `src/agent/web/` 提供 1:1 双窗口模拟微信与本地调试台。
+- `src/tests/` 存放自动化测试。`deliverables/` 存放演示和验收材料。
 - [技术架构文档](docs/agent-architecture.md) 与 [验收与扩展说明](docs/agent-acceptance.md) 包含完整架构图、版本适配、语音和文件处理设计。
 
 ## 5　常见问题
