@@ -61,6 +61,10 @@ class SendModeRequest(BaseModel):
     allow_switch: bool | None = None
 
 
+class InjectRequest(BaseModel):
+    text: str = Field(default="", max_length=2000)
+
+
 class TabControls(SystemAutomation):
     """Interpret only the sender's three editing operations. Never execute scripts or use the OS clipboard."""
 
@@ -218,6 +222,8 @@ def simulator_app(*, llm=False, mirror=None):
     active_contacts: list[str] = list(default_contacts)
     recent_candidates: list[dict] = []
     live_sessions: set[TabSession] = set()
+    if model is not None and getattr(model.cfg, "embedding_model", ""):
+        model.index_knowledge(active_rows)
     # In mirror mode the console edits become the persistent knowledge base so they survive restarts.
     kb_file: Path | None = None
     if mirror is not None:
@@ -230,6 +236,8 @@ def simulator_app(*, llm=False, mirror=None):
             mirror.set_rows(snapshot)
         for tab in list(live_sessions):
             tab.set_rows(snapshot)
+        if model is not None and getattr(model.cfg, "embedding_model", ""):
+            model.index_knowledge(snapshot)
 
     def persist_rows(rows: list[dict]) -> str:
         """Atomically save applied rows; returns the display path ('' outside mirror mode)."""
@@ -313,11 +321,13 @@ def simulator_app(*, llm=False, mirror=None):
                 raise HTTPException(400, "文件内容编码无效") from None
             source = Path(req.filename or "upload.txt").name
             try:
-                text, direct_rows = extract_file(source, raw)
+                text, direct_rows = await asyncio.to_thread(
+                    extract_file, source, raw, preserve_structure=bool(model and req.use_llm)
+                )
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from None
         elif not text.strip():
-            raise HTTPException(400, "请先粘贴文字或上传 .docx / .txt / .md / .json 文件")
+            raise HTTPException(400, "请先粘贴文字或上传 .docx / .pdf / .txt / .md / .json 文件")
 
         if direct_rows is not None:
             return {"rows": direct_rows, "source": source, "raw_chars": len(text), "engine": "json", "calls": 0, "tokens": 0}
@@ -437,6 +447,12 @@ def simulator_app(*, llm=False, mirror=None):
             raise HTTPException(404, "当前未开启真机镜像模式")
         mirror.clear_mirror()
         return mirror.state_snapshot()
+
+    @app.post("/mirror/inject")
+    def mirror_inject(req: InjectRequest):
+        if mirror is None:
+            raise HTTPException(404, "当前未开启真机镜像模式")
+        return mirror.inject_simulated(req.text)
 
     @app.post("/mirror/open-permission")
     def mirror_open_permission():

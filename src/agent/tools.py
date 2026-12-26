@@ -13,7 +13,7 @@ connection to data/agent/mirror.db.
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .knowledge import compact, current_question, local_clock, resolve
+from .knowledge import MEMORY_RECALL_RE, compact, current_question, is_pure_chat, local_clock, resolve
 from .memory import masked_facts, sensitive_text
 from .whitelist import contact_key
 
@@ -62,6 +62,19 @@ def _search_knowledge(agent):
                 if score:
                     scored.append((score, row["title"]))
             titles = [title for _, title in sorted(scored, key=lambda item: (-item[0], item[1]))]
+        model = agent.generate
+        embeddings = getattr(model, "knowledge_embeddings", None)
+        if (
+            not titles
+            and embeddings is not None
+            and plan.mode in {"chat", "consult"}
+            and not is_pure_chat(query)
+            and not MEMORY_RECALL_RE.search(compact(query))
+            and not getattr(model.usage, "embedding_queried", False)
+        ):
+            model.usage.embedding_queried = True
+            titles = embeddings.search(agent.rows, query, min(top_k, 3))
+            model.usage.semantic_hits = titles
         by_title = {row["title"]: row for row in agent.rows}
         matches = [
             {

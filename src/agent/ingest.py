@@ -5,8 +5,11 @@ from __future__ import annotations
 import io
 import json
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
+from bisect import bisect_right
+from dataclasses import dataclass
 from pathlib import Path
 
 from .knowledge import compact, measurements, validate_rows
@@ -14,8 +17,10 @@ from .knowledge import compact, measurements, validate_rows
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_DOCX_XML_BYTES = 10 * 1024 * 1024  # 10 MB uncompressed XML guard
 MAX_DOCX_ENTRIES = 500
+MAX_PDF_PAGES = 100
 MAX_TEXT_CHARS = 60_000
 MAX_IMPORT_ROWS = 120
+IMPORT_CHUNK_CHARS = 3200
 
 W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
@@ -59,6 +64,11 @@ HEADING_RE = re.compile(
 QA_Q_RE = re.compile(r"^(?:Q\d*|问|问题)\s*[:：]\s*(.+)$", re.I)
 QA_A_RE = re.compile(r"^(?:A\d*|答|回答|回复)\s*[:：]\s*(.*)$", re.I)
 KV_LINE_RE = re.compile(r"^([\u4e00-\u9fffA-Za-z0-9·/&\-（）()]{2,18})\s*[:：]\s*(.{4,})$")
+MARKDOWN_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.+)$")
+BRACKET_HEADING_RE = re.compile(r"^【([^】]{1,28})】\s*(.*)$")
+TABLE_DIVIDER_RE = re.compile(r"\|?\s*:?-+:?(?:\s*\|\s*:?-+:?)*\s*\|?")
+FENCE_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
+SENTENCE_END_RE = re.compile(r"[。！？；]|[.!?;](?=\s)")
 
 
 def decode_text_bytes(raw: bytes) -> str:
@@ -70,7 +80,12 @@ def decode_text_bytes(raw: bytes) -> str:
     raise ValueError("无法识别文本文件编码，请保存为 UTF-8 格式后重试")
 
 
-def extract_docx_text(raw: bytes) -> str:
+def _markdown_table_row(cells):
+    text = [str(cell or "").replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ").strip() for cell in cells]
+    return "| " + " | ".join(text) + " |"
+
+
+def extract_docx_text(raw: bytes, *, preserve_structure: bool = False) -> str:
     """Safely extract paragraphs and tables from a .docx file using stdlib only."""
     if len(raw) > MAX_UPLOAD_BYTES:
         raise ValueError("文件超过 5 MB 大小限制")
@@ -117,20 +132,35 @@ def extract_docx_text(raw: bytes) -> str:
         if child.tag == f"{W_NS}p":
             txt = paragraph_text(child)
             if txt:
+                if preserve_structure:
+                    style = child.find(f"{W_NS}pPr/{W_NS}pStyle")
+                    outline = child.find(f"{W_NS}pPr/{W_NS}outlineLvl")
+                    heading = re.fullmatch(r"(?:heading|标题)\s*([1-6])", style.get(f"{W_NS}val", ""), re.I) if style is not None else None
+                    level = outline.get(f"{W_NS}val", "") if outline is not None else ""
+                    depth = int(level) + 1 if level in {"0", "1", "2", "3", "4", "5"} else int(heading[1]) if heading else 0
+                    if depth:
+                        txt = "#" * depth + " " + txt.replace("\n", " ")
                 lines.append(txt)
             elif lines and lines[-1] != "":
                 lines.append("")
         elif child.tag == f"{W_NS}tbl":
             if lines and lines[-1] != "":
                 lines.append("")
-            for tr in child.findall(f"{W_NS}tr"):
+            rows = child.findall(f"{W_NS}tr")
+            header_flag = rows[0].find(f"{W_NS}trPr/{W_NS}tblHeader") if rows else None
+            with_header = preserve_structure and header_flag is not None and header_flag.get(f"{W_NS}val", "1") not in {"0", "false", "off"}
+            for idx, tr in enumerate(rows):
                 cells = []
                 for tc in tr.findall(f"{W_NS}tc"):
                     cell_lines = [paragraph_text(p) for p in tc.findall(f"{W_NS}p")]
                     cell = " ".join(c for c in cell_lines if c).strip()
-                    if cell:
+                    if cell or with_header:
                         cells.append(cell)
-                if len(cells) >= 2:
+                if with_header and cells:
+                    lines.append(_markdown_table_row(cells))
+                    if idx == 0:
+                        lines.append(_markdown_table_row(["---"] * len(cells)))
+                elif len(cells) >= 2:
                     lines.append(f"{cells[0]}：{'，'.join(cells[1:])}")
                 elif cells:
                     lines.append(cells[0])
@@ -138,7 +168,72 @@ def extract_docx_text(raw: bytes) -> str:
     return "\n".join(lines).strip()
 
 
-def extract_file(filename: str, raw: bytes) -> tuple[str, list[dict] | None]:
+def extract_pdf_text(raw: bytes, *, preserve_structure: bool = False) -> str:
+    """Read text and ruled tables in page order from a text-based PDF."""
+    import pdfplumber
+    from pdfminer.pdfdocument import PDFEncryptionError
+    from pdfminer.pdfparser import PDFSyntaxError
+    from pdfminer.psparser import PSEOF
+
+    parts: list[str] = []
+    size = 0
+    try:
+        with pdfplumber.open(io.BytesIO(raw)) as document:
+            if len(document.pages) > MAX_PDF_PAGES:
+                raise ValueError(f"PDF 超过 {MAX_PDF_PAGES} 页，请分批导入")
+            for page in document.pages:
+                tables = page.find_tables()
+
+                def outside_tables(obj):
+                    if obj["object_type"] != "char":
+                        return True
+                    x = (obj["x0"] + obj["x1"]) / 2
+                    y = (obj["top"] + obj["bottom"]) / 2
+                    return not any(left <= x <= right and top <= y <= bottom for left, top, right, bottom in boxes)
+
+                boxes = [table.bbox for table in tables]
+                text_page = page.filter(outside_tables) if tables else page
+                blocks = []
+                for line in text_page.extract_text_lines(return_chars=False):
+                    text = unicodedata.normalize("NFKC", line["text"])
+                    if len(text) <= 48 and preserve_structure:
+                        if re.match(r"^第[一二三四五六七八九十\d]+[章节篇]\s*\S", text):
+                            text = "# " + text
+                        elif re.match(r"^\d+(?:\.\d+){1,4}\s+\S", text):
+                            text = "## " + text
+                    blocks.append((line["top"], False, text))
+                for table in tables:
+                    rows = [
+                        [unicodedata.normalize("NFKC", cell) if cell else "" for cell in row]
+                        for row in table.extract()
+                    ]
+                    if not rows:
+                        continue
+                    if preserve_structure and len(rows) >= 2 and len(rows[0]) >= 2 and all(rows[0]):
+                        rendered = [_markdown_table_row(rows[0]), _markdown_table_row(["---"] * len(rows[0]))]
+                        rendered.extend(_markdown_table_row(row) for row in rows[1:])
+                    else:
+                        rendered = []
+                        for row in rows:
+                            cells = [" ".join(cell.split()) for cell in row if cell and cell.strip()]
+                            if cells:
+                                rendered.append(f"{cells[0]}：{'，'.join(cells[1:])}" if len(cells) > 1 else cells[0])
+                    blocks.append((table.bbox[1], True, "\n".join(rendered)))
+                page_text = "\n".join(f"\n{body}\n" if table else body for _, table, body in sorted(blocks)).strip()
+                if page_text:
+                    size += len(page_text) + (2 if parts else 0)
+                    if size > MAX_TEXT_CHARS:
+                        raise ValueError(f"PDF 提取文字超过 {MAX_TEXT_CHARS} 字，请分批导入")
+                    parts.append(page_text)
+                page.close()
+    except (PDFSyntaxError, PSEOF, PDFEncryptionError, pdfplumber.utils.exceptions.PdfminerException):
+        raise ValueError("无法读取 PDF，请检查文件是否损坏或受密码保护") from None
+    if not parts:
+        raise ValueError("PDF 中未提取到文字，请使用带文字层的 PDF，或先做 OCR 后再导入")
+    return "\n\n".join(parts)
+
+
+def extract_file(filename: str, raw: bytes, *, preserve_structure: bool = False) -> tuple[str, list[dict] | None]:
     """Extract raw text from .txt/.md/.docx, or directly load validated rows from .json."""
     if not raw:
         raise ValueError("上传的文件为空")
@@ -148,10 +243,12 @@ def extract_file(filename: str, raw: bytes) -> tuple[str, list[dict] | None]:
     if suffix == ".doc":
         raise ValueError("暂不支持旧版 .doc 二进制格式，请在 Word 或 WPS 中另存为 .docx 或 .txt 后上传")
     if suffix == ".docx":
-        text = extract_docx_text(raw)
+        text = extract_docx_text(raw, preserve_structure=preserve_structure)
         if not text.strip():
             raise ValueError("Word 文档中未提取到文字内容")
         return text, None
+    if suffix == ".pdf":
+        return extract_pdf_text(raw, preserve_structure=preserve_structure), None
     if suffix == ".json":
         text = decode_text_bytes(raw)
         try:
@@ -164,7 +261,7 @@ def extract_file(filename: str, raw: bytes) -> tuple[str, list[dict] | None]:
         if not text.strip():
             raise ValueError("文件内容为空")
         return text, None
-    raise ValueError(f"暂不支持 {suffix} 格式，请上传 .docx、.txt、.md 或 .json 文件")
+    raise ValueError(f"暂不支持 {suffix} 格式，请上传 .docx、.pdf、.txt、.md 或 .json 文件")
 
 
 def _extract_keywords(title: str, question: str, answer: str) -> list[str]:
@@ -317,7 +414,7 @@ def structure_offline(text: str, *, existing_titles: set[str] | tuple[str, ...] 
             continue
 
         # Explicit heading (Markdown # or 【标题】 with optional inline content)
-        bracket_m = re.match(r"^【([^】]{1,28})】\s*(.*)$", line)
+        bracket_m = BRACKET_HEADING_RE.match(line)
         if bracket_m:
             flush()
             b_title, b_rest = bracket_m.group(1).strip(), bracket_m.group(2).strip()
@@ -434,36 +531,122 @@ def sanitize_llm_rows(raw_rows: list, *, existing_titles: set[str] | tuple[str, 
     return validate_rows(cleaned)
 
 
-def _chunk_text(text: str, limit: int = 3200) -> list[str]:
+@dataclass(frozen=True)
+class _ImportChunk:
+    text: str
+    headings: tuple[str, ...] = ()
+    table_header: str = ""
+
+
+def _chunk_text(text: str, limit: int = IMPORT_CHUNK_CHARS) -> list[_ImportChunk]:
+    """Keep source slices contiguous and attach restricted context for continuations."""
+    if limit <= 0:
+        raise ValueError("分块长度必须大于零")
     if len(text) <= limit:
-        return [text]
-    chunks: list[str] = []
-    buf: list[str] = []
-    size = 0
-    for para in re.split(r"\n\s*\n|\n(?=\s*(?:#{1,6}\s|【[^】\n]+】|\|))", text):
-        para = para.strip()
-        if not para:
-            continue
-        if len(para) > limit:
-            if buf:
-                chunks.append("\n\n".join(buf))
-                buf, size = [], 0
-            while len(para) > limit:
-                boundary = max(para.rfind(mark, limit // 2, limit) for mark in ("\n", "。", "；", "！", "？"))
-                boundary = boundary + 1 if boundary >= 0 else limit
-                chunks.append(para[:boundary])
-                para = para[boundary:].lstrip()
-            if para:
-                chunks.append(para)
-            continue
-        if size + len(para) + 2 > limit and buf:
-            chunks.append("\n\n".join(buf))
-            buf, size = [], 0
-        buf.append(para)
-        size += len(para) + 2
-    if buf:
-        chunks.append("\n\n".join(buf))
-    return chunks or [text[:limit]]
+        return [_ImportChunk(text)]
+
+    lines = list(re.finditer(r"(?m)^[^\S\n]*\S[^\n]*", text))
+    offsets = [line.start() for line in lines]
+    contexts: list[tuple[tuple[str, ...], str]] = []
+    heading_offsets: set[int] = set()
+    block_breaks: list[int] = []
+    paragraph_breaks: list[int] = []
+    line_breaks: list[int] = []
+    outline: list[tuple[int, str]] = []
+    table_header = fence = ""
+    first_table_row = -1
+    needs_body = False
+    for index, match in enumerate(lines):
+        line = match[0].strip()
+        offset = match.start()
+        blank_before = index > 0 and offset > lines[index - 1].end() + 1
+        heading = MARKDOWN_HEADING_RE.match(line)
+        bracket = BRACKET_HEADING_RE.match(line)
+        marker = FENCE_RE.match(line)
+        continuation_header = ""
+        starts_block = False
+        keep_with_previous = needs_body
+        needs_body = False
+
+        if fence:
+            if line.startswith(fence) and not line.rstrip(fence[0]).strip():
+                fence = ""
+                keep_with_previous = True
+        elif table_header and "|" in line and not (blank_before or heading or bracket or marker):
+            continuation_header = table_header
+            keep_with_previous = index <= first_table_row
+        else:
+            starts_block = bool(table_header)
+            table_header = ""
+            if heading or bracket:
+                level, title = (len(heading[1]), heading[2]) if heading else (1, bracket[1])
+                while outline and outline[-1][0] >= level:
+                    outline.pop()
+                outline.append((level, title.strip()))
+                heading_offsets.add(offset)
+                starts_block = True
+                needs_body = bool(heading or not bracket[2])
+            elif marker:
+                fence = marker[1]
+                starts_block = needs_body = True
+            elif QA_Q_RE.match(line):
+                starts_block = needs_body = True
+            elif answer := QA_A_RE.match(line):
+                needs_body = not answer[1].strip()
+            elif "|" in line and index + 1 < len(lines):
+                divider = lines[index + 1]
+                if divider.start() == match.end() + 1 and "|" in divider[0] and TABLE_DIVIDER_RE.fullmatch(divider[0]):
+                    table_header = line
+                    first_table_row = index + 2
+                    starts_block = True
+
+        contexts.append((tuple(title for _, title in outline), continuation_header))
+        if not keep_with_previous:
+            if starts_block:
+                block_breaks.append(offset)
+            elif blank_before and not fence:
+                paragraph_breaks.append(offset)
+            else:
+                line_breaks.append(offset)
+
+    context_limit = limit // 4
+    chunks: list[_ImportChunk] = []
+    start = 0
+    while start < len(text):
+        end = min(start + limit, len(text))
+        if end < len(text):
+            end = _chunk_end(text, start, end, block_breaks, paragraph_breaks, line_breaks)
+        index = bisect_right(offsets, start) - 1
+        headings, header = contexts[index] if index >= 0 else ((), "")
+        # At a heading line, that heading is already in the source slice.
+        if start in heading_offsets:
+            headings = headings[:-1]
+        chunks.append(_ImportChunk(
+            text[start:end],
+            headings if sum(map(len, headings)) <= context_limit else (),
+            header if len(header) <= context_limit else "",
+        ))
+        start = end
+    return chunks
+
+
+def _chunk_end(
+    text: str, start: int, ceiling: int, block_breaks: list[int], paragraph_breaks: list[int], line_breaks: list[int]
+) -> int:
+    midpoint = (start + ceiling + 1) // 2
+    index = bisect_right(block_breaks, ceiling)
+    if index:
+        boundary = block_breaks[index - 1]
+        next_block = block_breaks[index] if index < len(block_breaks) else len(text)
+        # A short leading chunk is warranted if it protects the next complete section.
+        if boundary > start and (boundary >= midpoint or next_block - boundary <= ceiling - start):
+            return boundary
+    for boundaries in (paragraph_breaks, line_breaks):
+        index = bisect_right(boundaries, ceiling)
+        if index and boundaries[index - 1] >= midpoint:
+            return boundaries[index - 1]
+    matches = list(SENTENCE_END_RE.finditer(text, midpoint, ceiling))
+    return matches[-1].end() if matches else ceiling
 
 
 def structure_with_llm(text: str, model, *, existing_titles: set[str] | tuple[str, ...] = ()) -> list[dict]:
@@ -496,11 +679,15 @@ def structure_with_llm(text: str, model, *, existing_titles: set[str] | tuple[st
     for chunk in _chunk_text(cleaned):
         payload = {
             "已有标题避免重名": sorted(used)[:60],
-            "待整理文案": chunk,
+            "待整理文案": chunk.text,
         }
-        parsed = model._json(prompt, payload, max_tokens=4096)
+        chunk_prompt = prompt
+        if chunk.headings or chunk.table_header:
+            payload["片段开头的上文"] = {"章节标题": chunk.headings, "表头": chunk.table_header}
+            chunk_prompt += "上文只用于理解片段开头的章节和列含义。只整理待整理文案中的事实，原文摘录必须来自待整理文案。"
+        parsed = model._json(chunk_prompt, payload, max_tokens=4096)
         try:
-            chunk_rows = sanitize_llm_rows(parsed.get("rows"), existing_titles=used, source=chunk)
+            chunk_rows = sanitize_llm_rows(parsed.get("rows"), existing_titles=used, source=chunk.text)
         except ValueError:
             continue
         for row in chunk_rows:

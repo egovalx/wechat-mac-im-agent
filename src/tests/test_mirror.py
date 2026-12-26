@@ -118,6 +118,43 @@ def test_mirror_endpoints_hot_whitelist_and_hot_knowledge(tmp_path):
         bridge.stop()
 
 
+def test_mirror_inject_simulated_message_replies_in_simulator_only(tmp_path):
+    cfg = replace(Settings.load(demo=True, isolated=True), allow_send=True)
+    wl = WhitelistStore(tmp_path / "whitelist.json", seed={"林晓"})
+    bridge = MirrorBridge(cfg, whitelist=wl, memory=Memory(":memory:"))
+    try:
+        with TestClient(simulator_app(mirror=bridge), base_url=HOST) as client:
+            # No active mirrored chat yet -> clear error, no crash
+            empty = client.post("/mirror/inject", json={"text": "你好"}, headers=HEADERS).json()
+            assert empty["ok"] is False
+
+            # Establish the current mirrored chat from real WeChat baseline
+            assert bridge.process_frame(make_frame("林晓", "你好"))["status"] == "idle"
+            before = len(bridge.state_snapshot()["items"][0]["messages"])
+
+            # Inject a simulated incoming message -> simulated reply only, never real send
+            res = client.post("/mirror/inject", json={"text": "手捏陶体验课多少钱？"}, headers=HEADERS)
+            assert res.status_code == 200
+            data = res.json()
+            assert data["ok"] is True and data["chat"] == "林晓" and "168" in data["reply"]
+            msgs = bridge.state_snapshot()["items"][0]["messages"]
+            assert len(msgs) == before + 2
+            assert msgs[-2]["self"] is False and msgs[-2]["text"] == "手捏陶体验课多少钱？"
+            assert msgs[-1]["simReply"] is True and "168" in msgs[-1]["text"]
+            assert bridge.monitor.sender is None
+
+            # Same injected text twice is treated as two distinct events
+            again = client.post("/mirror/inject", json={"text": "手捏陶体验课多少钱？"}, headers=HEADERS).json()
+            assert again["ok"] is True
+            assert sum(1 for m in bridge.state_snapshot()["items"][0]["messages"] if m["simReply"]) == 2
+
+            # Real WeChat frame stays unchanged -> no duplicate reply and injected turns preserved
+            assert bridge.process_frame(make_frame("林晓", "你好"))["status"] == "idle"
+            assert sum(1 for m in bridge.state_snapshot()["items"][0]["messages"] if m["simReply"]) == 2
+    finally:
+        bridge.stop()
+
+
 def test_adaptive_divider_detection_across_resized_window_widths(tmp_path):
     from PIL import Image
 

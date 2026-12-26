@@ -51,6 +51,89 @@ def test_search_knowledge_handler_returns_matching_rows(agent):
     assert any(m["title"] == "课程费用" and "168" in m["answer"] for m in result["matches"])
 
 
+def test_semantic_fallback_uses_active_sqlite_vectors_only_after_keyword_miss(agent, cfg, tmp_path):
+    from src.agent.embeddings import KnowledgeEmbeddings
+
+    client = Mock()
+    client.embeddings.create.return_value = SimpleNamespace(data=[SimpleNamespace(index=0, embedding=[3, 4])])
+    filename = tmp_path / "vectors.sqlite3"
+    row = {"title": "宠物入店", "keywords": ["宠物"], "answer": "店内欢迎牵绳的狗狗。"}
+    agent.rows = [row]
+    vectors = KnowledgeEmbeddings(filename, "text-embedding-v4", client, 0.70)
+    assert vectors.index(agent.rows) == 1
+    assert vectors.index(agent.rows) == 0
+    vectorize = client.embeddings.create
+    assert vectorize.call_count == 1
+    assert vectorize.call_args.kwargs["input"] == ["宠物入店\n\n宠物\n店内欢迎牵绳的狗狗。"]
+
+    model = LanguageModel(cfg)
+    model.knowledge_embeddings = KnowledgeEmbeddings(filename, "text-embedding-v4", client, 0.70)
+    agent.generate = model
+    model.begin_turn()
+    search = build_tools(agent, chat=A)["search_knowledge"].handler
+    assert search({"query": "宠物能进门吗？"})["matches"][0]["title"] == row["title"]
+    assert not search({"query": "你好"})["matches"]
+    assert not search({"query": "这周六还有位吗？"})["matches"]
+    assert vectorize.call_count == 1
+
+    model.client = Mock()
+    model.client.chat.completions.create.side_effect = [
+        response('{"query":"能带毛孩子来吗？","mode":"chat","titles":[]}'),
+        response("", stop="tool_calls", tools=[tool_call("search_knowledge", {"query": "能带毛孩子来吗？"})]),
+        response('{"intent":"入店咨询","reply":"店内欢迎牵绳的狗狗。"}'),
+    ]
+    decision = agent.handle(Event("semantic", A, "能带毛孩子来吗？"), demo=True)
+    assert decision.tools == ["search_knowledge"] and decision.reply == row["answer"]
+    assert decision.semantic_hits == [row["title"]]
+    assert vectorize.call_count == 2
+    assert not search({"query": "能带毛孩子来吗？"})["matches"]
+    assert vectorize.call_count == 2
+
+    model.begin_turn()
+    agent.rows = [{**row, "answer": "暂停携带动物入店。"}]
+    assert not search({"query": "能带毛孩子来吗？"})["matches"]
+    assert vectorize.call_count == 2
+    assert model.knowledge_embeddings.index(agent.rows) == 1
+    vectorize.side_effect = TimeoutError
+    model.begin_turn()
+    assert not search({"query": "能带毛孩子来吗？"})["matches"]
+
+
+def test_embedding_defaults_and_background_index(monkeypatch, tmp_path):
+    from threading import Event as ThreadEvent
+
+    from src.agent.embeddings import KnowledgeEmbeddings
+    from src.agent.simulator import simulator_app
+
+    monkeypatch.setattr("src.agent.settings.load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.delenv("AGENT_EMBEDDING_ENABLED", raising=False)
+    monkeypatch.delenv("AGENT_EMBEDDING_MODEL", raising=False)
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "test")
+    cfg = replace(Settings.load(demo=True), key="test")
+    assert cfg.embedding_model == "text-embedding-v4" and cfg.embedding_key
+    assert not Settings.load(demo=True, isolated=True).embedding_model
+    monkeypatch.setenv("AGENT_EMBEDDING_ENABLED", "0")
+    assert not Settings.load(demo=True).embedding_model
+
+    model = LanguageModel(cfg)
+    vectors = KnowledgeEmbeddings(tmp_path / "vectors.sqlite3", cfg.embedding_model, Mock(), 0.70)
+    indexed = ThreadEvent()
+    indexed_titles = []
+
+    def index(rows):
+        indexed_titles.extend(row["title"] for row in rows)
+        indexed.set()
+
+    monkeypatch.setattr(vectors, "index", index)
+    monkeypatch.setattr(model, "knowledge_embeddings", vectors)
+    monkeypatch.setattr("src.agent.simulator.LanguageModel", lambda _: model)
+    simulator_app()
+    assert not indexed.is_set()
+    simulator_app(llm=True)
+    assert indexed.wait(timeout=2)
+    assert "宠物与饮食规定" in indexed_titles
+
+
 def test_contact_memory_tool_is_scoped_to_current_chat(agent):
     tools = build_tools(agent, chat=A)
     assert "error" in tools["get_contact_memory"].handler({"chat": "别人"})

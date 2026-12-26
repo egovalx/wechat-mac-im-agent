@@ -51,7 +51,8 @@ flowchart TD
 
     subgraph Brain["决策、知识与记忆层"]
         ENG["src/agent/engine.py\nAgent + LanguageModel (JSON 模式 + 单次纠偏重试) / offline"]
-        KB["src/agent/knowledge.py + ingest.py\n检索/多课程隔离/算账/数值核验/Word&文本智能导入"]
+        KB["src/agent/knowledge.py + ingest.py\n规则检索、数值核验与 Word/PDF/文本分块导入"]
+        SEM["src/agent/embeddings.py\n后台更新索引与 NumPy 余弦相似度"]
         MEM["src/agent/memory.py\nMemory (SQLite 按会话隔离近况 + 长期偏好 + rename 迁移)"]
         PROV["src/agent/providers.py\n多供应商路由 (qwen/deepseek/minimax/glm/kimi/custom)"]
         CFG["src/agent/settings.py\nSettings (.env 配置加载与校验)"]
@@ -62,6 +63,8 @@ flowchart TD
         WLJSON["data/agent/whitelist.json"]
         DB["data/agent/mirror.db | preview.db | live.db | :memory:"]
         LLM["OpenAI 兼容云端大模型 API"]
+        VDB["SQLite 向量缓存"]
+        EMB["百炼 text-embedding-v4"]
     end
 
     CMD --> CLI
@@ -99,6 +102,9 @@ flowchart TD
     ENG --> PROV
     ENG --> CFG
     KB --> JSON
+    KB -->|读取及更新知识条目| SEM
+    SEM --> VDB
+    SEM --> EMB
     WL --> WLJSON
     MEM --> DB
     PROV --> LLM
@@ -119,7 +125,8 @@ flowchart TD
 | **会话状态机** | `src/agent/monitor.py` | 按白名单标准名管理每会话基线与抗抖动增量对齐（`appended()` 支持全半角标点归一化与尾锚点容错，同时拦截空帧和上翻历史），合并连续来信，检测侧栏新增未读并切换，发送前二次复核（`stale`）与本人新气泡确认（`pending → confirmed`） |
 | **保守发送器** | `src/agent/sender.py` | 继承上游 `WeChatMessageSender`，强化三项安全策略：粘贴/回车前使用 `contact_key()` 校验私聊标题并拦截群聊；聚焦输入框后先校验是否已有手写草稿，有则立即中止；内容不一致时拒绝自动清空重试 |
 | **决策引擎** | `src/agent/engine.py` | 前置拦截（白名单、非文本附件、超长/空白、垃圾词、验证码/转账/密钥、重复事件 ID）；调度时钟查询、知识检索、模型生成（含 `<think>` 清洗、JSON 格式纠偏单次重试）、原文保真与数值/越权护栏 |
-| **知识库与导入** | `src/agent/knowledge.py`<br>`src/agent/ingest.py`<br>`config/agent_demo.json` | 校验并加载 JSON 知识库（示例库含 22 条）；纯标准库解析 `.docx`（段落+表格，防 zip 炸弹）/ `.txt` / `.md` / `.json` 与粘贴文本并调用云端大模型智能拆解为标准条目；实现否定前提剥离、多课程隔离、人数解析、本地算账与数值核验 |
+| **知识库与导入** | `src/agent/knowledge.py`<br>`src/agent/ingest.py`<br>`config/agent_demo.json` | 校验并加载 JSON 知识库。支持 Word、带文字层的 PDF、文本、Markdown 和粘贴导入，保留章节、问答与表格边界。处理否定前提、多课程隔离与本地核算。 |
+| **向量召回** | `src/agent/embeddings.py`<br>`src/agent/tools.py` | 云端模式有百炼密钥时，启动和更新知识库后后台补齐 SQLite 向量缓存。关键词查不到时按条件补召回，结果进入原有证据校验。 |
 | **长短期记忆** | `src/agent/memory.py` | 基于 SQLite 按 `chat` 严格隔离存储（`mirror.db` / `preview.db` / `live.db` / `:memory:`）：保留最近 200 轮记录，仅 `demo`/`confirmed` 作为已答历史；提供 `rename()` 在 OCR 昵称归并时无损迁移多轮记忆与长期偏好 |
 | **隔离模拟器** | `src/agent/simulator.py`<br>`src/agent/native.py`<br>`src/agent/sim/*`<br>`scripts/simulator.swift` | 仅绑定 `127.0.0.1` 的 FastAPI + WebSocket 服务，提供双窗口桥接、知识库可视化上传/管理（`/knowledge/*`）、白名单热操作（`/contacts/*`）与镜像/真机切换（`/mirror/*`）；前端 1:1 复刻 Mac 微信 4.x 浅色/深色界面，支持最小化后点 Dock 或 `⌘1`/`⌘2` 恢复 |
 
@@ -187,6 +194,7 @@ sequenceDiagram
 2. **两阶段受限检索（`engine.py`）**：
    - **Stage 1（Planner）**：仅将 `{title: question}` 紧凑目录与近期历史交给模型，要求输出独立改写问句 `query`、意图模式 `mode`（`answer` / `clarify` / `missing` / `chat` / `review`）以及至多 3 个严格来自目录键的 `titles`；格式或标题非法时允许自修复一次，仍无效则中止。
    - **Stage 2（Generator）**：仅将命中的原文条目与本地算账结果传入，并清空无关历史上下文（`历史: []`），防止上轮话题串入本轮回答。
+   - 模型调用 `search_knowledge` 时先查关键词。符合语义召回条件且没有关键词命中时，每轮最多用百炼生成一次查询向量，匹配当前知识条目的本机向量。命中原文回填给模型并纳入事实核验。
 3. **多课程隔离与本地算账（`knowledge.py`）**：
    - 知识库支持多门带 `unit_price` 与 `duration` 的课程（如手捏陶 168 元/2h、拉坯 228 元/2.5h、釉下彩绘 128 元/1.5h）。
    - 多轮追问（如「那我们三个人一共多少？」「那它要上多久？」）按最近确认的课程主题隔离算账与时长，不串台；人数解析支持中文数字、口语（「我俩」「我和朋友」「一家三口」）并排除序数词（「第二位老师」）。
@@ -236,7 +244,7 @@ sequenceDiagram
 | **回复与感知** | `read_active_wechat_chat` | `limit=20` | 只读返回当前会话标题、是否群聊/白名单、最近消息与侧栏摘要（自动记录白名单外候选） |
 | **受控发送** | `send_wechat_reply` | `chat`, `text`, `dry_run=true` | 默认试运行仅校验不发送；真实发送须 `dry_run=false` + 启动 `--allow-send` + 白名单私聊 + macOS 控制权限 + `PrivateSender` 标题/空草稿校验 |
 | **白名单热管理** | `list_whitelist` / `update_whitelist` | `action: add\|remove`, `name` | 返回最新 `contacts` 与 `candidates`，原子落盘并在运行中的 `watch`/`mirror` 热生效 |
-| **知识库管理** | `search_knowledge` / `import_knowledge` | `query`/`top_k`；或 `raw_text`/`file_path`/`rows`, `mode`, `use_llm` | 检索命中条目；或解析 `.docx`/`.txt`/`.md`/`.json`/粘贴文案并合并落盘热生效 |
+| **知识库管理** | `search_knowledge` / `import_knowledge` | `query`/`top_k` 或 `raw_text`/`file_path`/`rows`, `mode`, `use_llm` | 检索命中条目，或解析 `.docx`/`.pdf`/`.txt`/`.md`/`.json` 和粘贴文案并合并落盘 |
 | **记忆与状态** | `get_contact_memory` / `clear_contact_memory` / `get_runtime_status` | `chat`, `limit?` | 返回联系人 `facts` 与 `turns`；或清除记忆；或返回模型、知识库/白名单统计与 macOS 权限状态 |
 | **只读 Resources** | `zhihui://status`、`zhihui://whitelist`、`zhihui://knowledge`、`zhihui://contacts/{chat}/memory` | 标准 `resources/read` URI（支持 URL 编码中文名） | 返回对应 JSON 文档，供外部客户端直接挂载为上下文 |
 

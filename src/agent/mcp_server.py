@@ -164,6 +164,8 @@ class ZhihuiMCPServer:
             return
         self.agent.rows = load_knowledge(path)
         self._kb_mtime_ns = mtime
+        if isinstance(self.model, LanguageModel):
+            self.model.index_knowledge(self.agent.rows)
 
     def _sync_state_locked(self) -> None:
         latest = self.whitelist.current()
@@ -292,7 +294,7 @@ class ZhihuiMCPServer:
             {
                 "name": "import_knowledge",
                 "description": (
-                    "将原始文案、本地文档路径（.docx/.txt/.md/.json）或结构化条目整理并热更新到知识库文件。"
+                    "将原始文案、本地文档路径（.docx/.pdf/.txt/.md/.json）或结构化条目整理并热更新到知识库文件。"
                     "支持调用云端大模型智能拆解或离线规则拆解，追加或替换并立即生效。"
                 ),
                 "inputSchema": {
@@ -305,7 +307,7 @@ class ZhihuiMCPServer:
                             "description": "append 追加合并（按标题去重更新）/ replace 整体替换",
                         },
                         "raw_text": {"type": "string", "description": "直接粘贴的任意业务说明、价格表或客服话术"},
-                        "file_path": {"type": "string", "description": "本机 .docx / .txt / .md / .json 文件路径"},
+                        "file_path": {"type": "string", "description": "本机 .docx / .pdf / .txt / .md / .json 文件路径"},
                         "rows": {
                             "type": "array",
                             "description": "已整理好的标准知识库条目数组（title/keywords/answer 等）",
@@ -670,7 +672,9 @@ class ZhihuiMCPServer:
                     raise ValueError(f"找不到文件：{src}")
                 if src.stat().st_size > MAX_UPLOAD_BYTES:
                     raise ValueError("文件超过 5 MB 大小限制")
-                text, extracted_direct = extract_file(src.name, src.read_bytes())
+                text, extracted_direct = extract_file(
+                    src.name, src.read_bytes(), preserve_structure=use_llm and isinstance(self.model, LanguageModel)
+                )
             elif not text.strip():
                 raise ValueError("请提供 raw_text、file_path 或 rows 至少一项")
 
@@ -690,6 +694,9 @@ class ZhihuiMCPServer:
             _atomic_write_json(self.knowledge_write_path, merged)
             self.agent.rows = merged
             self._kb_mtime_ns = self.knowledge_write_path.stat().st_mtime_ns
+
+        if isinstance(self.model, LanguageModel):
+            self.model.index_knowledge(merged)
 
         return {
             "ok": True,

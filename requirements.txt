@@ -22,6 +22,7 @@ pyobjc-framework-Vision>=12.2.1
 
 # Web 服务
 fastapi>=0.137.1
+pdfplumber==0.11.9
 uvicorn>=0.23.0
 
 # 本机历史原文检索，见 src/memory/history_search.py

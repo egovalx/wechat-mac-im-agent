@@ -66,8 +66,8 @@ def main():
     contacts_cmd.add_argument("--port", type=int, default=8769)
     forget = commands.add_parser("forget", help="清除指定私聊在本助手中的本地记忆")
     forget.add_argument("name")
-    imp = commands.add_parser("import", help="将 .docx / .txt / .md 文档整理为标准知识库 JSON")
-    imp.add_argument("files", nargs="+", help="要导入的文档路径（支持 .docx / .txt / .md / .json）")
+    imp = commands.add_parser("import", help="将 .docx / .pdf / .txt / .md 文档整理为标准知识库 JSON")
+    imp.add_argument("files", nargs="+", help="要导入的文档路径（支持 .docx / .pdf / .txt / .md / .json）")
     imp.add_argument("--out", default="private/knowledge.json", help="输出知识库 JSON 路径")
     imp.add_argument("--replace", action="store_true", help="覆盖目标文件，默认追加合并")
     imp.add_argument("--llm", action="store_true", help="使用云端大模型智能拆解为标准知识条目")
@@ -83,6 +83,10 @@ def main():
     mcp_cmd.add_argument("--allow-send", action="store_true", help="允许 send_wechat_reply 在 dry_run=false 时真实发送")
     mcp_cmd.add_argument("--mirror-url", default="", help="可选：连接运行中的镜像服务地址，如 http://127.0.0.1:8770")
     mcp_cmd.add_argument("--token", default="", help="HTTP 模式可选 Bearer 鉴权令牌（默认读 AGENT_MCP_TOKEN）")
+    idx = commands.add_parser("index-knowledge", help="为现有知识库生成语义检索缓存")
+    index_source = idx.add_mutually_exclusive_group()
+    index_source.add_argument("--demo", action="store_true", help="索引内置的演示知识库")
+    index_source.add_argument("--file", help="指定知识库 JSON，默认读 AGENT_KNOWLEDGE")
     args = parser.parse_args()
     if getattr(args, "provider", None):
         if args.command != "watch" and not args.llm:
@@ -183,6 +187,8 @@ def main():
     if simulated:
         llm = getattr(args, "llm", False)
         agent = Agent(cfg, Memory(":memory:"), LanguageModel(cfg) if llm else offline)
+        if isinstance(agent.generate, LanguageModel):
+            agent.generate.index_knowledge(agent.rows)
         try:
             if args.command == "web":
                 import uvicorn
@@ -195,6 +201,24 @@ def main():
                 demo(agent, llm)
         finally:
             agent.memory.db.close()
+    elif args.command == "index-knowledge":
+        from pathlib import Path
+
+        from src.agent.embeddings import KnowledgeEmbeddings
+        from src.agent.knowledge import knowledge as load_knowledge
+
+        index = KnowledgeEmbeddings.from_settings(cfg)
+        path = ROOT / "config" / "agent_demo.json" if args.demo else (Path(args.file).expanduser() if args.file else cfg.knowledge)
+        if index is None:
+            parser.error("请在 .env 启用 AGENT_EMBEDDING_ENABLED 并配置 AGENT_EMBEDDING_MODEL 和百炼密钥")
+        if path is None:
+            parser.error("请使用 --demo、--file 或配置 AGENT_KNOWLEDGE")
+        rows = load_knowledge(path)
+        try:
+            indexed = index.index(rows)
+        except Exception as exc:
+            raise SystemExit(f"向量索引失败（{type(exc).__name__}），请检查百炼配置或网络") from None
+        print(f"已为 {indexed} 条新增或变更的知识生成向量。", flush=True)
     elif args.command == "import":
         import json
         from pathlib import Path
@@ -213,7 +237,7 @@ def main():
             src = Path(raw_file).expanduser()
             if not src.exists():
                 raise ValueError(f"找不到文件：{src}")
-            text, direct = extract_file(src.name, src.read_bytes())
+            text, direct = extract_file(src.name, src.read_bytes(), preserve_structure=model is not None)
             parsed = (
                 direct
                 if direct is not None
@@ -234,6 +258,10 @@ def main():
             f"已写入 {out_path}（新增 {stats['added']} 条，更新 {stats['updated']} 条，共 {stats['total']} 条）。",
             flush=True,
         )
+        if model is not None and model.knowledge_embeddings is not None:
+            from src.agent.embeddings import refresh_embeddings
+
+            refresh_embeddings(model.knowledge_embeddings, merged)
     elif args.command in ("allow", "deny", "contacts"):
         from src.agent.whitelist import WhitelistStore
 

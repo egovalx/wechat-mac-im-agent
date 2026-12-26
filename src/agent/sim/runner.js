@@ -3,6 +3,7 @@
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 let running=false,manual,report=[],polling=false,connected=false,transport,sequence=0,state;
 let whitelistContacts=['林晓','陈屿'],whitelistCandidates=[];
+let mode,knowledgeSelected=false,mirrorVersion=-1,mirrorPaused=false,mirrorLiveSend=false,mirrorLiveSwitch=false,mirrorActiveName='';
 const sender=$('#from'),eventsBox=$('#events');
 const pending=new Map();
 function isGroupSeed(id){return seeds[id][0].endsWith(')')||seeds[id][0]==='文件传输助手';}
@@ -21,6 +22,21 @@ function renderSenderSelect(){
 function renderWlControls(){
  const id=Number(sender.value||0),name=seeds[id]?.[0]||'';
  const btn=$('#toggleSenderWl');
+ const mirrorOn=Boolean(mode?.mirror);
+ const fromWrap=sender.closest('.select');
+ const head=sender.closest('form')?.querySelector('.wl-head');
+ if(head)head.hidden=mirrorOn;
+ if(fromWrap)fromWrap.hidden=mirrorOn;
+ $('#wlStrip').hidden=mirrorOn;
+ const mirrorTarget=$('#mirrorInjectTarget');
+ if(mirrorTarget){
+   mirrorTarget.hidden=!mirrorOn;
+   if(mirrorOn){
+     const activeName=mirrorActiveName||state?.items?.[state?.active]?.name||'';
+     mirrorTarget.textContent=activeName?'注入到当前镜像会话「'+activeName+'」（只写入模拟机，不发送真机）':'等待真机镜像会话…';
+   }
+ }
+ if(mirrorOn){$('#wlAlert').hidden=true;return;}
  if(isGroupSeed(id)){
    btn.hidden=true;
  }else{
@@ -85,7 +101,6 @@ function log(label,text,cl=''){
  eventsBox.prepend(row);if(eventsBox.children.length>50)eventsBox.lastChild.remove();
 }
 const kbHeaders={'Content-Type':'application/json','X-Sim-Control':'1'};
-let mode,knowledgeSelected=false,mirrorVersion=-1,mirrorPaused=false,mirrorLiveSend=false,mirrorLiveSwitch=false;
 function connection(offline=false,suite=false){
  const qs=[];
  if(offline)qs.push('offline=1');
@@ -128,7 +143,7 @@ function lock(){
  const offline=!connected||!manual||manual.socket.readyState!==WebSocket.OPEN;
  const isMirror=Boolean(mode?.mirror);
  $('#once').disabled=$('#reset').disabled=$('#run').disabled=running||polling||offline||isMirror;
- $('#inject').disabled=running||offline||isMirror||!$('#incoming').value.trim();
+ $('#inject').disabled=running||offline||!$('#incoming').value.trim();
  $('#auto').disabled=running||offline||isMirror;
  $('#theme').disabled=running||offline;$('#open').disabled=connected;
  $('#run').lastChild.textContent=running?'测试中…':knowledgeSelected?'测知识库':'一键测试';
@@ -144,6 +159,7 @@ async function tick(force=false,reset=false){
    if(r.query){
      if(mode.cloud)log('模型',r.calls?mode.model+' · '+r.calls+' 次请求 · '+r.tokens+' tokens':'本地规则处理');
      if(r.tools?.length)log('工具',r.tools.join('、'));
+     if(r.semantic_hits?.length)log('向量召回',r.semantic_hits.join('、'));
      log('改写',r.query);
      log(r.verbatim?'原文':'资料',r.sources.join('、')||({missing:'资料不足，待确认',clarify:'指代不明，先追问',consult:'软性咨询，自然引导',chat:'非知识库对话'}[r.mode]||'未引用'));
    }
@@ -175,6 +191,21 @@ $('#compose').onsubmit=async e=>{
  e.preventDefault();if(running)return;
  const text=$('#incoming').value.trim(),id=Number(sender.value);
  if(!text)return;
+ if(mode?.mirror){
+   running=true;lock();
+   try{
+     const res=await kbApi('/mirror/inject',{text});
+     if(res.ok===false)log('拦截',res.error||'注入失败','amber');
+     else{
+       const who=res.chat||'当前会话';
+       log('模拟来信',who+' · '+text.slice(0,35));
+       if(res.reply)log('模拟回复',who+' · '+(res.intent||'')+' · '+res.reply);
+     }
+     await pollMirror(true);
+   }catch(err){log('异常',err.message,'red');}
+   finally{running=false;lock();}
+   return;
+ }
  const kind=text.startsWith('[文件]')?'file':text.startsWith('[语音]')?'voice':'text';
  await push(id,text,false,kind);log('来信',seeds[id][0]+' · '+text.slice(0,35));
  if($('#auto').checked)tick(true);
@@ -565,7 +596,7 @@ $('#kbFillSample').onclick=()=>{
 $('#kbParseBtn').onclick=async()=>{
   const btn=$('#kbParseBtn');
   const paste=$('#kbPaste').value.trim();
-  if(!selectedFile&&!paste){showKbNotice('请先上传 .docx / .txt / .md / .json 文件，或在下方粘贴一段文字','warn');return;}
+  if(!selectedFile&&!paste){showKbNotice('请先上传 .docx / .pdf / .txt / .md / .json 文件，或在下方粘贴一段文字','warn');return;}
   btn.disabled=true;
   const oldLabel=btn.lastChild.textContent;
   btn.lastChild.textContent=mode?.cloud&&$('#kbUseLlm').checked?'云端大模型整理中…':'正在解析…';
@@ -680,6 +711,7 @@ async function pollMirror(forceSync=false){
   try{
     const snap=await kbApi('/mirror/state');
     mirrorPaused=Boolean(snap.paused);
+    mirrorActiveName=snap.active||'';
     $('#mirrorStatus').textContent=snap.error||snap.status||(snap.live_send?'真机自动回复运行中':'真机只读镜像运行中');
     $('#mirrorPermBtn').hidden=!snap.permission_missing;
     $('#mirrorPause').textContent=mirrorPaused?'恢复同步':'暂停同步';
