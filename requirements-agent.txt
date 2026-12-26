@@ -2,7 +2,7 @@
 wechat-reader[capture] @ git+https://github.com/wq19901103wq/wechat-reader.git@98e9a66f7956ae3d4a7c06ce38e9f0c7cd79d4ba
 numpy==1.24.3
 scipy==1.15.3
-Pillow==12.3.0
+Pillow==13.0.0
 pdfplumber==0.11.9
 openai==3.76.1
 httpx==0.29.0
